@@ -18,6 +18,18 @@ The set is versioned together. The current version lives in each schema's `$id` 
 
 The reference chain, end to end: a routing `retry` cites a verify-result; the verify-result's tier and budget trace to the harness-declaration; the declaration's hash appears in the doctor-report that opened the session. Every claim in the system is one or two hops from a deterministic record.
 
+## Canonical serialization and digests
+
+Digests are computed over **canonical JSON**: UTF-8 JSON with object keys sorted lexicographically, array order preserved unless stated below, and no insignificant whitespace. The executable definition is `conformance/canonical.py`.
+
+- **Declaration hash:** sha256 of the declaration file's exact bytes.
+- **`identity_digest`:** sha256 of canonical JSON for `{id, platform, os}`, adding `device` and `arch` only when present. It is never computed over the `identity_digest` field itself.
+- **`selection_digest`:** sha256 of canonical JSON for `{lanes, destinations}`, with both lists sorted ascending.
+- **`destination_digest`:** sha256 of canonical JSON for the resolved destinations sorted by `id`; each item contains `id`, `platform`, `os`, optional `device`/`arch` when present, and `identity_digest`.
+- **`machine_attestation.digest`:** sha256 of canonical JSON for `{declaration_sha256, machine_facts, resolved_destinations, toolchain}`. `toolchain` is the doctor checks with `kind: "tool"`, sorted by `id`, each with `id`, `status`, and optional `requirement`/`found`; `machine_facts` entries are `{key, status}` sorted by `key`; `resolved_destinations` are the destination identity objects sorted by `id`.
+
+Conformance recomputes these digests and rejects mismatches. A digest that cannot be recomputed is not evidence.
+
 ## Design decisions worth knowing
 
 Bounded strings are load-bearing, not stylistic. Every field whose content can be re-injected into model context (`feedback.summary`, `feedback.details`, `decision.reason`, `summary`) carries a `maxLength`, because unbounded feedback is how retry loops pay tokens to degrade their own attention. Producers must truncate before emitting, and truncation should keep the tail of tracebacks — where the assertion is — rather than the head.
@@ -56,7 +68,7 @@ Likewise, hook invocation protocol — how the engine calls pre/post tool script
 
 ### 0.5.0 — cut from multi-target and multi-platform adoption evidence
 
-Every change traces to strain findings from extending a Swift Tāniko implementation to a multi-scheme, multi-platform consumer; see `docs/RESOLUTIONS-0.5.0.md` for every issue disposition and history-candidate judgement. harness-declaration: optional `verify.destinations` (stable id, platform, device, arch, OS constraint) and `verify.lanes` (tier subset plus destinations), plus `verify.non_deterministic_stages`; legacy declarations without lanes expand to one implicit lane and keep bare stage ids. verify-result: matrix stage-id grammar `<tier>:<lane>/<destination>`, optional structured `lane` and `destination`, top-level `selection` and `resolved_destinations`, and cache-key inputs (`selection_digest`, `destination_digest`, `machine_attestation_digest`); `profile_tiers` is explicitly base tier ids and is cross-checkable against the declaration. doctor-report: optional `resolved_destinations`, `machine_attestation.digest`, and platform/destination fields on checks. routing-record: `progress_invalid` failure kind, canonical snake_case spelling note, repository-relative path descriptions. Evidence layout now documents durable node evidence and runner transcripts. All schema descriptions received a readability pass with no other semantic change. Escalation-report and verifier-failure-report schemas remain deferred; see the resolutions record for reasons.
+Every change traces to strain findings from extending a Swift Tāniko implementation to a multi-scheme, multi-platform consumer; see `docs/RESOLUTIONS-0.5.0.md` for every issue disposition and history-candidate judgement. harness-declaration: optional `verify.destinations` (stable id, platform, device, arch, OS constraint) and `verify.lanes` (tier subset plus destinations), declared together, plus `verify.non_deterministic_stages` and optional conformance routing-log hints; legacy declarations without lanes expand to one implicit lane and keep bare stage ids. verify-result: matrix stage-id grammar `<tier>:<lane>/<destination>` with matching structured `lane` and `destination`, top-level `selection` and `resolved_destinations`, and canonical cache-key inputs (`selection_digest`, `destination_digest`, `machine_attestation_digest`); `profile_tiers` is required for v0.5+ documents, uses base tier ids, and is cross-checked against the declaration; legacy stage ids remain valid. doctor-report: optional `resolved_destinations`, recomputable `machine_attestation.digest`, and platform/destination fields on checks. routing-record: `progress_invalid` failure kind, canonical snake_case spelling note, repository-relative path guidance, and grammar rule G10 for scope paths. Evidence layout documents durable node evidence and runner transcripts. All schema descriptions received a readability pass with no other semantic change. Canonical serialization and digest definitions are documented in this file. Escalation-report and verifier-failure-report schemas remain deferred; see the resolutions record for reasons.
 
 ### 0.4.0 — cut from the first graph-layer implementation's evidence
 

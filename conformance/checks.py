@@ -16,12 +16,15 @@ Every check carries a contract_ref back to the clause it enforces. Statuses:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import canonical
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas"
 STDOUT_BUDGET = 8000          # chars: verify/doctor console output beyond this is context-hostile
@@ -32,7 +35,7 @@ REPLAY_FAST_RATIO = 0.25      # ...or at least this fraction of the fresh run
 @dataclass
 class Result:
     check_id: str
-    layer: str                # harness | loop | state | instruction
+    layer: str                # harness | loop | graph | state | instruction
     tier: str                 # static | behavioral | destructive
     contract_ref: str
     status: str = "SKIP"      # PASS | FAIL | WARN | SKIP
@@ -126,6 +129,203 @@ def _parse_json_tail(stdout: str) -> dict | None:
         return None
 
 
+def _expected_profile_tiers(declaration: dict, profile: str) -> list[str]:
+    verify = declaration.get("verify", {})
+    tier_order = [t["id"] for t in verify.get("tiers", [])]
+    if profile == "full":
+        return tier_order
+    wanted = set(verify.get("profiles", {}).get(profile, []))
+    return [t for t in tier_order if t in wanted]
+
+
+def _expected_matrix_stages(declaration: dict, profile: str, selection: dict | None):
+    verify = declaration.get("verify", {})
+    tiers = _expected_profile_tiers(declaration, profile)
+    lanes = verify.get("lanes") or []
+    if not lanes:
+        return [{"id": t, "tier": t} for t in tiers]
+    selected_lanes = set(selection["lanes"]) if selection else {lane["id"] for lane in lanes}
+    dest_ids = [d["id"] for d in verify.get("destinations", [])]
+    selected_dests = set(selection["destinations"]) if selection else set(dest_ids)
+    expected = []
+    for lane in lanes:
+        if lane["id"] not in selected_lanes:
+            continue
+        for destination in lane.get("destinations", []):
+            if destination not in selected_dests:
+                continue
+            for tier in tiers:
+                if tier in lane.get("tiers", []):
+                    expected.append({
+                        "id": f"{tier}:{lane['id']}/{destination}",
+                        "tier": tier,
+                        "lane": lane["id"],
+                        "destination": destination,
+                    })
+    return expected
+
+
+def _selection_problems(declaration: dict, doc: dict) -> list[str]:
+    verify = declaration.get("verify", {})
+    lanes = verify.get("lanes") or []
+    destinations = verify.get("destinations") or []
+    lane_ids = [lane["id"] for lane in lanes]
+    dest_ids = [d["id"] for d in destinations]
+    selection = doc.get("selection")
+    if selection is None:
+        return []
+    problems: list[str] = []
+    if not lanes:
+        return ["selection present on a legacy declaration with no matrix lanes"]
+    unknown_lanes = [x for x in selection.get("lanes", []) if x not in lane_ids]
+    unknown_dests = [x for x in selection.get("destinations", []) if x not in dest_ids]
+    if unknown_lanes:
+        problems.append(f"selection references unknown lanes {unknown_lanes}")
+    if unknown_dests:
+        problems.append(f"selection references unknown destinations {unknown_dests}")
+    selected_lanes = set(selection.get("lanes", []))
+    selected_dests = set(selection.get("destinations", []))
+    for lane in lanes:
+        if lane["id"] in selected_lanes and not (set(lane.get("destinations", [])) & selected_dests):
+            problems.append(f"selected lane '{lane['id']}' has no selected destination")
+    for dest in selected_dests:
+        if not any(dest in lane.get("destinations", []) for lane in lanes if lane["id"] in selected_lanes):
+            problems.append(f"selected destination '{dest}' is not used by any selected lane")
+    return problems
+
+
+def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | None = None) -> list[str]:
+    """Cross-document and cross-field checks for a verify-result."""
+    problems: list[str] = []
+    verify = declaration.get("verify", {})
+    lanes = verify.get("lanes") or []
+    destinations_declared = {d["id"]: d for d in verify.get("destinations", [])}
+    tier_ids = [t["id"] for t in verify.get("tiers", [])]
+    profile = doc.get("profile", "")
+    legacy = canonical.is_legacy_schema_version(doc.get("schema_version"))
+    if expected_profile and profile != expected_profile:
+        problems.append(f"profile is '{profile}', expected '{expected_profile}'")
+    expected_tiers = _expected_profile_tiers(declaration, profile)
+    if not legacy and "profile_tiers" not in doc:
+        problems.append("v0.5 result is missing profile_tiers")
+    if "profile_tiers" in doc and doc["profile_tiers"] != expected_tiers:
+        problems.append(f"profile_tiers {doc.get('profile_tiers')} disagrees with declared profile tiers {expected_tiers}")
+    problems.extend(_selection_problems(declaration, doc))
+    selection = doc.get("selection")
+    expected = _expected_matrix_stages(declaration, profile, selection)
+    expected_ids = [stage["id"] for stage in expected]
+
+    # Stage identity and structured fields.
+    stage_ids = []
+    for stage in doc.get("stages", []):
+        sid = stage.get("id", "")
+        stage_ids.append(sid)
+        parsed = canonical.parse_stage_id(sid)
+        if parsed:
+            if stage.get("lane") != parsed["lane"] or stage.get("destination") != parsed["destination"]:
+                problems.append(f"stage '{sid}' lane/destination fields do not match its id")
+            if parsed["tier"] not in tier_ids:
+                problems.append(f"stage '{sid}' references unknown tier '{parsed['tier']}'")
+            if not lanes:
+                problems.append(f"stage '{sid}' uses matrix id syntax on a legacy declaration")
+            else:
+                lane = next((l for l in lanes if l["id"] == parsed["lane"]), None)
+                if lane is None:
+                    problems.append(f"stage '{sid}' references unknown lane '{parsed['lane']}'")
+                else:
+                    if parsed["destination"] not in lane.get("destinations", []):
+                        problems.append(f"stage '{sid}' destination is not in lane destinations")
+                    if parsed["tier"] not in lane.get("tiers", []):
+                        problems.append(f"stage '{sid}' tier is not in lane tiers")
+        else:
+            if stage.get("lane") is not None or stage.get("destination") is not None:
+                problems.append(f"legacy stage '{sid}' carries matrix lane/destination fields")
+            if lanes:
+                problems.append(f"stage '{sid}' is not a valid matrix stage id for this declaration")
+    if len(stage_ids) != len(set(stage_ids)):
+        problems.append("duplicate stage ids in stages")
+    unknown = [sid for sid in stage_ids if sid not in expected_ids]
+    if unknown:
+        problems.append(f"stages not in the declared matrix/profile selection: {unknown}")
+
+    verdict = doc.get("verdict")
+    if verdict == "pass":
+        if any(stage.get("verdict") in ("fail", "error") for stage in doc.get("stages", [])):
+            problems.append("overall verdict is pass but a stage failed or errored")
+        if set(stage_ids) != set(expected_ids):
+            missing = [sid for sid in expected_ids if sid not in stage_ids]
+            extra = [sid for sid in stage_ids if sid not in expected_ids]
+            problems.append(f"pass result does not cover the declared stages (missing {missing}, extra {extra})")
+    elif verdict == "fail":
+        failed = doc.get("failed_stage")
+        if not failed or failed not in stage_ids:
+            problems.append(f"failed_stage {failed!r} does not match a stage id")
+        elif doc.get("stages") and doc["stages"][-1].get("id") != failed:
+            problems.append("fail-fast: stages array does not end at failed_stage")
+        if failed and failed in stage_ids:
+            st = next(s for s in doc["stages"] if s.get("id") == failed)
+            if st.get("verdict") != "fail":
+                problems.append(f"failed_stage '{failed}' has verdict {st.get('verdict')!r}, expected 'fail'")
+    elif verdict == "error":
+        failed = doc.get("failed_stage")
+        if failed is not None and failed in stage_ids:
+            st = next(s for s in doc["stages"] if s.get("id") == failed)
+            if st.get("verdict") != "error":
+                problems.append(f"error result failed_stage '{failed}' is not an error stage")
+        if any(stage.get("verdict") == "fail" for stage in doc.get("stages", [])) and failed is None:
+            problems.append("error result contains a failed stage without naming it")
+
+    # Resolved destinations and digest inputs.
+    resolved = doc.get("resolved_destinations") or []
+    if len({d.get("id") for d in resolved}) != len(resolved):
+        problems.append("resolved_destinations has duplicate ids")
+    for destination in resolved:
+        expected_digest = canonical.destination_identity_digest(destination)
+        if destination.get("identity_digest") != expected_digest:
+            problems.append(f"destination '{destination.get('id')}' identity_digest does not match canonical identity")
+        declared = destinations_declared.get(destination.get("id"))
+        if declared is None:
+            problems.append(f"resolved destination '{destination.get('id')}' is not declared")
+        else:
+            if destination.get("platform") != declared.get("platform"):
+                problems.append(f"resolved destination '{declared['id']}' platform mismatches declaration")
+            for key in ("device", "arch"):
+                if declared.get(key) is not None and destination.get(key) != declared.get(key):
+                    problems.append(f"resolved destination '{declared['id']}' {key} mismatches declaration")
+            if not canonical.os_constraint_matches(declared.get("os", ""), destination.get("os", "")):
+                problems.append(f"resolved destination '{declared['id']}' os {destination.get('os')!r} does not satisfy constraint {declared.get('os')!r}")
+    selected_dests = set(selection["destinations"]) if selection else set(destinations_declared)
+    if lanes:
+        expected_resolved = {d["id"] for d in verify.get("destinations", []) if d["id"] in selected_dests}
+        if {d.get("id") for d in resolved} != expected_resolved:
+            problems.append(f"resolved_destinations ids {sorted(d.get('id') for d in resolved)} do not match selected destinations {sorted(expected_resolved)}")
+    cache = doc.get("cache") or {}
+    if resolved:
+        if cache.get("destination_digest") != canonical.destination_digest(resolved):
+            problems.append("cache.destination_digest does not match resolved_destinations")
+        if "destination_digest" not in cache:
+            problems.append("resolved_destinations present without cache.destination_digest")
+    if selection is not None:
+        if cache.get("selection_digest") != canonical.selection_digest(selection):
+            problems.append("cache.selection_digest does not match selection")
+        if "selection_digest" not in cache:
+            problems.append("selection present without cache.selection_digest")
+    if cache.get("replayed") and not legacy and "machine_attestation_digest" not in cache:
+        problems.append("replayed v0.5 result is missing cache.machine_attestation_digest")
+    if (lanes or selection is not None) and "machine_attestation_digest" not in cache:
+        problems.append("matrix result is missing cache.machine_attestation_digest")
+
+    # Replay prohibitions.
+    if cache.get("replayed"):
+        if canonical.flaky_rescued(doc):
+            problems.append("flaky-rescued verdict must not be replayed")
+        non_det = verify.get("non_deterministic_stages", []) or []
+        for stage in doc.get("stages", []):
+            if canonical.stage_matches_non_deterministic(non_det, stage.get("id", "")):
+                problems.append(f"stage '{stage.get('id')}' is declared non-deterministic and must not be replayed")
+    return problems
+
+
 # ═══════════════════════════════════════ static ══════════════════════════════
 
 def check_declaration(t: Target) -> Result:
@@ -178,15 +378,22 @@ def check_matrix_consistent(t: Target) -> Result:
         r.status, r.detail = "PASS", "legacy single-target declaration: one implicit lane, bare stage ids"
         return r
     problems: list[str] = []
-    tier_ids = [x["id"] for x in verify.get("tiers", [])]
+    tiers = verify.get("tiers", [])
+    tier_ids = [x["id"] for x in tiers]
+    if len(tier_ids) != len(set(tier_ids)):
+        problems.append("duplicate tier id")
     dest_ids = [d.get("id") for d in destinations]
     if len(dest_ids) != len(set(dest_ids)):
         problems.append("duplicate destination id")
-    if lanes and not destinations:
-        problems.append("lanes declared without destinations")
+    if bool(lanes) != bool(destinations):
+        problems.append("lanes and destinations must be declared together")
     lane_ids = [x.get("id") for x in lanes]
     if len(lane_ids) != len(set(lane_ids)):
         problems.append("duplicate lane id")
+    for destination in destinations:
+        if not canonical.os_constraint_satisfiable(destination.get("os", "")):
+            problems.append(f"destination '{destination.get('id')}' has an unsatisfiable or invalid OS constraint")
+    referenced_dests: set[str] = set()
     for lane in lanes:
         unknown_tiers = [x for x in lane.get("tiers", []) if x not in tier_ids]
         if unknown_tiers:
@@ -194,33 +401,94 @@ def check_matrix_consistent(t: Target) -> Result:
         unknown_dests = [x for x in lane.get("destinations", []) if x not in dest_ids]
         if unknown_dests:
             problems.append(f"lane '{lane.get('id')}' references unknown destinations {unknown_dests}")
+        referenced_dests.update(x for x in lane.get("destinations", []) if x in dest_ids)
+    orphans = [x for x in dest_ids if x not in referenced_dests]
+    if orphans:
+        problems.append(f"destinations not referenced by any lane: {orphans}")
+    lanes_by_id = {lane.get("id"): lane for lane in lanes}
+    for entry in verify.get("non_deterministic_stages", []) or []:
+        parsed = canonical.parse_stage_id(entry)
+        if parsed:
+            if parsed["tier"] not in tier_ids:
+                problems.append(f"non_deterministic_stages entry '{entry}' references unknown tier")
+            lane = lanes_by_id.get(parsed["lane"])
+            if not lane:
+                problems.append(f"non_deterministic_stages entry '{entry}' references unknown lane")
+            else:
+                if parsed["destination"] not in dest_ids:
+                    problems.append(f"non_deterministic_stages entry '{entry}' references unknown destination")
+                elif parsed["destination"] not in lane.get("destinations", []):
+                    problems.append(f"non_deterministic_stages entry '{entry}' destination not in lane")
+                if parsed["tier"] not in lane.get("tiers", []):
+                    problems.append(f"non_deterministic_stages entry '{entry}' tier not in lane")
+        elif entry not in tier_ids:
+            problems.append(f"non_deterministic_stages entry '{entry}' is not a declared tier or matrix stage")
     r.status = "FAIL" if problems else "PASS"
     r.detail = "; ".join(problems) or f"{len(lanes)} lane(s), {len(destinations)} destination(s) consistent"
     return r
 
 
-def check_routing_grammar_fixture(t: Target) -> Result:
-    r = Result("routing-grammar-fixture", "graph", "static",
-               "CONTRACTS §3 Replayable routing / routing-log-grammar G1–G9")
+def _safe_repo_path(root: Path, rel: str) -> Path | None:
+    if not rel or rel.startswith("/") or (len(rel) > 1 and rel[1] == ":" and rel[0].isalpha()):
+        return None
+    if ".." in rel.split("/"):
+        return None
+    return root / rel
+
+
+def check_routing_grammar_target(t: Target) -> Result:
+    r = Result("routing-grammar-target", "graph", "static",
+               "CONTRACTS §3 Replayable routing / routing-log-grammar G1–G10 / declaration conformance.routing_log")
+    conf = (t.declaration or {}).get("conformance", {}) or {}
+    rel = conf.get("routing_log")
+    if not rel:
+        r.status, r.detail = "SKIP", "no conformance.routing_log declared — target routing-log check not configured"
+        return r
+    log = _safe_repo_path(t.root, rel)
+    if log is None or not log.is_file():
+        r.status, r.detail = "FAIL", f"conformance.routing_log '{rel}' is missing or not a safe repository-relative file"
+        return r
+    evidence_rel = conf.get("routing_evidence_dir")
+    evidence = _safe_repo_path(t.root, evidence_rel) if evidence_rel else None
+    if evidence_rel and (evidence is None or not evidence.is_dir()):
+        r.status, r.detail = "FAIL", f"conformance.routing_evidence_dir '{evidence_rel}' is missing or not a safe repository-relative directory"
+        return r
     here = Path(__file__).resolve().parent
     lint = here / "loglint.py"
-    fixture = here / "fixtures" / "finds-bug-run"
-    log = fixture / "routing.jsonl"
-    if not lint.exists() or not log.exists():
-        r.status, r.detail = "SKIP", "routing fixture or loglint.py not present"
-        return r
+    argv = [sys.executable, str(lint), str(log)]
+    if evidence is not None:
+        argv += ["--evidence-dir", str(evidence)]
     try:
-        proc = subprocess.run([sys.executable, str(lint), str(log), "--evidence-dir", str(fixture)],
-                              capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     except Exception as e:  # noqa: BLE001
         r.status, r.detail = "FAIL", f"grammar lint did not run: {e}"
         return r
     out = (proc.stdout + proc.stderr).strip()
     last = out.splitlines()[-1] if out else "(no output)"
-    if proc.returncode == 0 and "LOGLINT PASS" in out:
-        r.status, r.detail = "PASS", last[:200]
-    else:
+    if proc.returncode != 0 or "LOGLINT PASS" not in out:
         r.status, r.detail = "FAIL", last[:200]
+        return r
+    # Validate each routing record against the schema as well as the sequence lint.
+    try:
+        from jsonschema import Draft202012Validator
+        schema = json.loads((SCHEMA_DIR / "routing-record.schema.json").read_text())
+    except ImportError:
+        r.status, r.detail = "FAIL", "jsonschema not installed — cannot validate target routing records"
+        return r
+    validator = Draft202012Validator(schema)
+    try:
+        for lineno, line in enumerate(log.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            errs = list(validator.iter_errors(rec))
+            if errs:
+                r.status, r.detail = "FAIL", f"routing record line {lineno} schema violation: {errs[0].message}"
+                return r
+    except Exception as e:  # noqa: BLE001
+        r.status, r.detail = "FAIL", f"routing record validation failed: {e}"
+        return r
+    r.status, r.detail = "PASS", last[:200]
     return r
 
 
@@ -321,7 +589,7 @@ def check_doctor_runs(t: Target) -> Result:
 
 
 def check_doctor_report_valid(t: Target) -> Result:
-    r = Result("doctor-report-valid", "harness", "behavioral", "schemas: doctor-report")
+    r = Result("doctor-report-valid", "harness", "behavioral", "schemas: doctor-report + CONTRACTS §1 Platform-aware checks")
     argv = t.command("doctor")
     if argv is None or not t.json_supported():
         r.status, r.detail = "SKIP", "no json_flag declared — full conformance requires machine-readable doctor output"
@@ -333,8 +601,50 @@ def check_doctor_report_valid(t: Target) -> Result:
         r.status, r.detail = "FAIL", "doctor json_flag produced no parseable JSON"
         return r
     errors = _validate(doc, "doctor-report")
-    r.status = "FAIL" if errors else "PASS"
-    r.detail = "; ".join(errors) or f"conforms; status={doc.get('status')}"
+    if errors:
+        r.status, r.detail = "FAIL", "; ".join(errors)
+        return r
+    problems: list[str] = []
+    # Declaration hash must match the actual declaration bytes.
+    actual_sha = hashlib.sha256(t.declaration_path.read_bytes()).hexdigest()
+    if doc.get("declaration", {}).get("sha256") != actual_sha:
+        problems.append("declaration.sha256 does not match the declaration bytes")
+    declared = {d["id"]: d for d in (t.declaration or {}).get("verify", {}).get("destinations", [])}
+    resolved = doc.get("resolved_destinations") or []
+    if len({d.get("id") for d in resolved}) != len(resolved):
+        problems.append("resolved_destinations has duplicate ids")
+    for destination in resolved:
+        did = destination.get("id")
+        if canonical.destination_identity_digest(destination) != destination.get("identity_digest"):
+            problems.append(f"destination '{did}' identity_digest does not match canonical identity")
+        decl = declared.get(did)
+        if decl is None:
+            problems.append(f"resolved destination '{did}' is not declared")
+        else:
+            if destination.get("platform") != decl.get("platform"):
+                problems.append(f"resolved destination '{did}' platform mismatches declaration")
+            for key in ("device", "arch"):
+                if decl.get(key) is not None and destination.get(key) != decl.get(key):
+                    problems.append(f"resolved destination '{did}' {key} mismatches declaration")
+            if not canonical.os_constraint_matches(decl.get("os", ""), destination.get("os", "")):
+                problems.append(f"resolved destination '{did}' os {destination.get('os')!r} does not satisfy {decl.get('os')!r}")
+    if declared and doc.get("status") in ("ok", "warn"):
+        missing = [did for did in declared if did not in {d.get("id") for d in resolved}]
+        if missing:
+            problems.append(f"doctor report does not resolve configured destinations {missing}")
+    if "machine_attestation" in doc:
+        expected = canonical.machine_attestation_digest(
+            doc.get("declaration", {}).get("sha256", ""),
+            doc.get("checks", []),
+            doc.get("machine_facts", []) or [],
+            resolved,
+        )
+        if doc["machine_attestation"].get("digest") != expected:
+            problems.append("machine_attestation.digest does not match canonical identity inputs")
+    elif resolved:
+        problems.append("resolved_destinations present without machine_attestation")
+    r.status = "FAIL" if problems else "PASS"
+    r.detail = "; ".join(problems) or f"conforms; status={doc.get('status')}"
     return r
 
 
@@ -351,7 +661,7 @@ def _run_verify(t: Target, key: str, profile: str | None = None, fresh: bool = F
 
 def check_verify_runs(t: Target) -> Result:
     r = Result("verify-runs", "loop", "behavioral",
-               "CONTRACTS §2 Deterministic verdicts / schemas: verify-result")
+               "CONTRACTS §2 Deterministic verdicts / schemas: verify-result / matrix coverage")
     if t.command("verify") is None:
         r.status, r.detail = "SKIP", "no commands.verify in declaration"
         return r
@@ -373,12 +683,9 @@ def check_verify_runs(t: Target) -> Result:
         if errors:
             r.status, r.detail = "FAIL", "verify-result schema violations: " + "; ".join(errors)
             return r
-        if doc.get("profile") != "full":
-            r.status, r.detail = "FAIL", f"full verify reported profile '{doc.get('profile')}' — must be 'full'"
-            return r
-        expected_tiers = [x["id"] for x in (t.declaration or {}).get("verify", {}).get("tiers", [])]
-        if doc.get("profile_tiers") is not None and doc.get("profile_tiers") != expected_tiers:
-            r.status, r.detail = "FAIL", f"profile_tiers {doc.get('profile_tiers')} disagrees with declared tiers {expected_tiers}"
+        problems = verify_doc_problems(t.declaration or {}, doc, expected_profile="full")
+        if problems:
+            r.status, r.detail = "FAIL", "; ".join(problems)
             return r
         r.status, r.detail = "PASS", f"verdict={doc['verdict']}, {len(doc.get('stages', []))} stages, {secs:.1f}s, conforms"
     else:
@@ -406,21 +713,36 @@ def check_verify_deterministic(t: Target) -> Result:
 
 
 def check_verify_replay(t: Target) -> Result:
-    r = Result("verify-replay-fast", "loop", "behavioral", "CONTRACTS §2 Verdict replay")
+    r = Result("verify-replay-fast", "loop", "behavioral", "CONTRACTS §2 Verdict replay and replay prohibitions")
     if t.command("verify") is None:
         r.status, r.detail = "SKIP", "no commands.verify"
         return r
-    _, s1, _ = _run_verify(t, "verify_full_1", fresh=True)
+    _, s1, d1 = _run_verify(t, "verify_full_1", fresh=True)
     _, s2, d2 = _run_verify(t, "verify_full_2")
     r.duration_ms = int(s2 * 1000)
     fast = s2 <= max(REPLAY_FAST_SECONDS, s1 * REPLAY_FAST_RATIO)
-    replay_flagged = bool(d2 and d2.get("cache", {}).get("replayed"))
-    if fast and (replay_flagged or d2 is None):
-        r.status, r.detail = "PASS", f"unchanged tree replays in {s2:.1f}s (fresh {s1:.1f}s)" + (" and marks cache.replayed" if replay_flagged else "")
-    elif fast and not replay_flagged:
-        r.status, r.detail = "WARN", f"replay is fast ({s2:.1f}s) but result does not set cache.replayed — provenance unattested"
+    if d2 is None:
+        r.status, r.detail = "WARN", f"replay timing is {s2:.1f}s (fresh {s1:.1f}s) but no JSON document attests replay provenance"
+        return r
+    if d2.get("cache", {}).get("replayed") is not True:
+        r.status = "WARN"
+        r.detail = f"run 2 completed in {s2:.1f}s vs fresh {s1:.1f}s but result does not set cache.replayed — provenance unattested"
+        return r
+    problems = verify_doc_problems(t.declaration or {}, d2, expected_profile=d2.get("profile"))
+    if d1 and d2:
+        for key in ("verdict", "profile", "profile_tiers", "selection", "resolved_destinations"):
+            if d1.get(key) != d2.get(key):
+                problems.append(f"replay changed {key}")
+        for key in ("selection_digest", "destination_digest", "machine_attestation_digest", "tree_hash"):
+            if d1.get("cache", {}).get(key) != d2.get("cache", {}).get(key):
+                problems.append(f"replay changed cache.{key}")
+    if problems:
+        r.status, r.detail = "FAIL", "; ".join(problems)
+        return r
+    if fast:
+        r.status, r.detail = "PASS", f"unchanged tree replays in {s2:.1f}s (fresh {s1:.1f}s) with matching cache identity and marks cache.replayed"
     else:
-        r.status, r.detail = "WARN", f"no verdict cache detected ({s1:.1f}s then {s2:.1f}s) — replay is the highest-value caching mechanism; consider implementing"
+        r.status, r.detail = "WARN", f"no fast verdict cache detected ({s1:.1f}s then {s2:.1f}s) — replay is the highest-value caching mechanism; consider implementing"
     return r
 
 
@@ -440,20 +762,21 @@ def check_profile_separation(t: Target) -> Result:
     r.duration_ms = int(secs * 1000)
     if doc is None:
         r.status, r.detail = "WARN", f"profile '{name}' ran (exit {proc.returncode}) but without json the profile field is unattestable"
-    elif doc.get("profile") == "full":
+        return r
+    errors = _validate(doc, "verify-result")
+    if errors:
+        r.status, r.detail = "FAIL", "profile result schema violations: " + "; ".join(errors)
+        return r
+    if doc.get("profile") == "full":
         r.status, r.detail = "FAIL", f"'{name}' run reported profile 'full' — a subset verdict is masquerading as full (cache keys must include profile)"
-    elif doc.get("profile") != name:
-        r.status, r.detail = "FAIL", f"'{name}' run reported profile '{doc.get('profile')}'"
-    else:
-        expected = (t.declaration or {}).get("verify", {}).get("profiles", {}).get(name)
-        if doc.get("profile_tiers") is not None and doc.get("profile_tiers") != expected:
-            r.status, r.detail = "FAIL", f"'{name}' profile_tiers {doc.get('profile_tiers')} disagrees with declared profile {expected}"
-            return r
-        r.status, r.detail = "PASS", f"'{name}' verdict carries profile='{name}', never 'full'"
+        return r
+    problems = verify_doc_problems(t.declaration or {}, doc, expected_profile=name)
+    if problems:
+        r.status, r.detail = "FAIL", "; ".join(problems)
+        return r
+    r.status, r.detail = "PASS", f"'{name}' verdict carries profile='{name}' and profile_tiers matching the declaration"
     return r
 
-
-# ════════════════════════════════════ destructive ════════════════════════════
 
 def destructive_sequence(t: Target) -> list[Result]:
     """Corrupt the declared probe file → verify must FAIL with bounded feedback →
@@ -526,7 +849,7 @@ def destructive_sequence(t: Target) -> list[Result]:
 
 
 STATIC = [check_declaration, check_profiles_consistent, check_matrix_consistent,
-          check_routing_grammar_fixture, check_state_gitignored,
+          check_routing_grammar_target, check_state_gitignored,
           check_declaration_protected, check_forbidden_untracked,
           check_instructions_present, check_tamper_rules]
 BEHAVIORAL = [check_doctor_runs, check_doctor_report_valid, check_verify_runs,

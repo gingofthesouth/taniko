@@ -148,7 +148,7 @@
     "resolved_destinations": {
       "type": "array",
       "minItems": 1,
-      "description": "Resolved destination identities for every configured destination when the declaration has destinations. Each entry records the actual runtime selected from the declared constraint. These identities are part of the machine attestation digest.",
+      "description": "Resolved destination identities for every configured destination when the declaration has destinations. Each entry records the actual runtime selected from the declared constraint. The identity digest is sha256 of canonical JSON for {id, platform, os} plus optional device and arch when present. These identities are part of the machine attestation digest.",
       "items": {
         "$ref": "#/$defs/resolved_destination"
       }
@@ -159,7 +159,7 @@
         "digest"
       ],
       "additionalProperties": false,
-      "description": "Identity material doctor attests for this session. The digest is a sha256 over the canonical declaration hash, toolchain check results, machine-fact presence statuses, and resolved destination identities sorted by id. Verify-result records may copy this digest into their cache key; a resolved runtime point-release change therefore invalidates cached verdicts.",
+      "description": "Identity material doctor attests for this session. The digest is sha256 of canonical JSON for {declaration_sha256, machine_facts, resolved_destinations, toolchain}: toolchain entries are checks with kind tool, each with id, status, and optional requirement/found; machine_facts entries are key and status; resolved destinations are destination identity objects sorted by id. Declaration sha256 is over the exact declaration bytes. Recompute this digest fresh at verify time; do not trust an on-disk doctor report. A resolved runtime change therefore invalidates cached verdicts.",
       "properties": {
         "digest": {
           "type": "string",
@@ -212,7 +212,7 @@
         "identity_digest": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$",
-          "description": "sha256 over the canonical resolved identity, including id, platform, device when present, arch when present, and the resolved OS version."
+          "description": "sha256 of canonical JSON for {id, platform, os} plus optional device and arch when present."
         }
       }
     }

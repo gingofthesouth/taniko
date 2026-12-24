@@ -78,9 +78,15 @@ validate_agents_index() { # path-to-AGENTS.md
     # Fail closed on malformed markers (orphan, reversed, or duplicate) before
     # writing anything. Both markers absent is valid: the block is appended.
     if ! msg=$(awk -v start="$START" -v end="$END" '
-        index($0, start) { s++; if (!sline) sline = NR }
-        index($0, end)   { e++; if (!eline) eline = NR }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line == start) { s++; if (!sline) sline = NR }
+            else if (line == end) { e++; if (!eline) eline = NR }
+            else if (index(line, start) || index(line, end)) { inline = NR }
+        }
         END {
+            if (inline) { print "marker is not on its own exact line at line " inline; exit 1 }
             if (s == 0 && e == 0) exit 0
             if (s == 1 && e == 1 && sline < eline) exit 0
             if (s == 0) { print "orphan end marker (no begin marker)"; exit 1 }
@@ -90,7 +96,7 @@ validate_agents_index() { # path-to-AGENTS.md
         }
     ' "$f"); then
         echo "error: malformed skill-index markers in '$f': ${msg:-invalid marker state}" >&2
-        echo "error: refusing to modify '$f'; repair the markers (orphan, reversed, or duplicate)" >&2
+        echo "error: refusing to modify '$f'; repair the markers (orphan, reversed, duplicate, or inline)" >&2
         exit 2
     fi
 }
@@ -111,9 +117,13 @@ install-skills.sh — do not edit between these markers; re-run it to refresh.
     tmp="$f.taniko-tmp"
     if [ -f "$f" ]; then
         awk -v start="$START" -v end="$END" '
-            index($0, start) { skip = 1; next }
-            index($0, end)   { skip = 0; next }
-            !skip { lines[++n] = $0 }
+            {
+                line = $0
+                sub(/\r$/, "", line)
+                if (line == start) { skip = 1; next }
+                if (line == end)   { skip = 0; next }
+                if (!skip) lines[++n] = $0
+            }
             END { while (n > 0 && lines[n] == "") n--
                   for (i = 1; i <= n; i++) print lines[i] }
         ' "$f" > "$tmp"

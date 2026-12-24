@@ -104,11 +104,28 @@ def tier_unit() -> dict:
 TIER_FNS = {"static": tier_static, "unit": tier_unit}
 
 
+def canonical_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def machine_attestation_digest(decl_sha: str, checks: list[dict]) -> str:
+    toolchain = []
+    for check in sorted((c for c in checks if c.get("kind") == "tool"), key=lambda c: c["id"]):
+        item = {"id": check["id"], "status": check["status"]}
+        if check.get("requirement") is not None:
+            item["requirement"] = check["requirement"]
+        if check.get("found") is not None:
+            item["found"] = check["found"]
+        toolchain.append(item)
+    payload = {"declaration_sha256": decl_sha, "machine_facts": [],
+               "resolved_destinations": [], "toolchain": toolchain}
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+
 # ── doctor ────────────────────────────────────────────────────────────────────
 
-def doctor(as_json: bool) -> int:
-    decl_path = ROOT / ".claude" / "harness.json"
-    decl_sha = hashlib.sha256(decl_path.read_bytes()).hexdigest()
+def collect_checks() -> list[dict]:
     checks = []
     proc = sh([sys.executable, "--version"])
     m = re.search(r"Python ([0-9.]+)", proc.stdout + proc.stderr)
@@ -129,12 +146,19 @@ def doctor(as_json: bool) -> int:
         writable = False
     checks.append({"id": "state-dir", "kind": "path", "status": "pass" if writable else "fail",
                    "requirement": "writable", "found": ".agent writable" if writable else "not writable"})
+    return checks
 
+
+def doctor(as_json: bool) -> int:
+    decl_path = ROOT / ".claude" / "harness.json"
+    decl_sha = hashlib.sha256(decl_path.read_bytes()).hexdigest()
+    checks = collect_checks()
     failed = any(c["status"] == "fail" for c in checks)
     status = "drift" if failed else "ok"
-    report = {"schema_version": "0.3.0", "generated_at": now(), "status": status,
+    report = {"schema_version": "0.5.0", "generated_at": now(), "status": status,
               "declaration": {"path": ".claude/harness.json", "sha256": decl_sha},
               "checks": checks,
+              "machine_attestation": {"digest": machine_attestation_digest(decl_sha, checks)},
               "summary": "environment healthy" if not failed else "environment unusable — repair before proceeding"}
     if as_json:
         print(json.dumps(report))
@@ -154,8 +178,9 @@ def verify(profile: str, no_cache: bool, as_json: bool) -> int:
     if not no_cache and key.exists():
         doc = json.loads(key.read_text())
         recorded = doc.get("started_at")
-        doc.update(id=f"vr_{uuid.uuid4().hex[:8]}", started_at=now(), duration_ms=0,
-                   cache={"replayed": True, "tree_hash": th, "recorded_at": recorded})
+        cache = dict(doc.get("cache", {}))
+        cache.update({"replayed": True, "tree_hash": th, "recorded_at": recorded})
+        doc.update(id=f"vr_{uuid.uuid4().hex[:8]}", started_at=now(), duration_ms=0, cache=cache)
         return emit(doc, as_json, replayed=True)
 
     stages, verdict, failed_stage, feedback = [], "pass", None, None
@@ -173,13 +198,18 @@ def verify(profile: str, no_cache: bool, as_json: bool) -> int:
             failed_stage, feedback = tier["id"], outcome.get("feedback")
             break                                   # fail fast
 
-    doc = {"schema_version": "0.3.0", "id": f"vr_{uuid.uuid4().hex[:8]}",
+    decl_path = ROOT / ".claude" / "harness.json"
+    decl_sha = hashlib.sha256(decl_path.read_bytes()).hexdigest()
+    checks = collect_checks()
+    doc = {"schema_version": "0.5.0", "id": f"vr_{uuid.uuid4().hex[:8]}",
            "target": "working tree", "verdict": verdict, "profile": profile,
+           "profile_tiers": PROFILES[profile], "mode": "real",
            "stages": stages,
            "attempt": {"number": 1, "max_total": 5},
            "started_at": now(), "duration_ms": int((time.monotonic() - start) * 1000),
            "exit_code": 0 if verdict == "pass" else (1 if verdict == "fail" else 2),
-           "cache": {"replayed": False, "tree_hash": th}}
+           "cache": {"replayed": False, "tree_hash": th,
+                     "machine_attestation_digest": machine_attestation_digest(decl_sha, checks)}}
     if verdict == "fail":
         doc["failed_stage"] = failed_stage
         doc["feedback"] = feedback or {"summary": "stage failed without feedback"}

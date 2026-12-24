@@ -46,81 +46,105 @@ adapters pin the schema set exactly.
 
 ### Harness declaration
 
-- `verify.destinations` is optional. Each destination has a stable `id`, a
-  `platform`, an OS constraint (`latest`, an exact version such as `27.1`, or a
-  range such as `>=27.0 <28.0`), and optional `device` and `arch`. The adapter
-  resolves each constraint to the newest installed runtime that matches.
-- `verify.lanes` is optional. Each lane has a stable `id`, an optional
-  `description`, a `tiers` subset, and a `destinations` subset. Declaring lanes
-  requires declared destinations. A lane runs its tiers in the global
-  `verify.tiers` order.
-- A legacy declaration without lanes expands to one implicit lane. Its stage
-  ids stay bare tier ids, and no destination is resolved. Legacy declarations
-  keep their existing behaviour.
-- Matrix stage ids use `<tier>:<lane>/<destination>`. `verify.non_deterministic_stages`
-  matches an exact matrix stage id first, then a bare tier id against every
-  matrix stage for that tier. A legacy declaration matches bare tier ids
-  against its bare stage ids.
+- `verify.destinations` and `verify.lanes` are optional but must be declared
+  together; a destinations-only declaration is invalid. Each destination has a
+  stable `id`, a `platform`, an OS constraint (`latest`, one exact version
+  such as `27.1`, or one or more comparators such as `>=27.0 <28.0`), and
+  optional `device` and `arch`. Bare versions mixed with comparators are
+  rejected. The adapter resolves each constraint to the newest installed
+  matching runtime and records the resolved identity.
+- Each lane has a stable `id`, an optional `description`, a `tiers` subset, and
+  a `destinations` subset. Every declared destination must be referenced by at
+  least one lane. A lane runs its tiers in the global `verify.tiers` order.
+- A legacy declaration without lanes expands to one implicit lane, resolves no
+  destinations, and keeps bare stage ids. Legacy stage ids remain valid even
+  when they are not slug-shaped.
+- Matrix stage ids use `<tier>:<lane>/<destination>`. A matrix stage id must
+  carry matching structured `lane` and `destination` fields. `verify.non_deterministic_stages`
+  is a denylist: an entry matches when it equals the exact stage id or the
+  stage's tier id; both deny replay, with no precedence exception. Entries must
+  reference declared tiers or real matrix stages.
 - Required declaration sections remain `schema_version`, `toolchain`,
   `sandbox`, `verify`, and `commands`. Adapter sections are optional and
-  outside the declaration schema.
+  outside the declaration schema. Optional `conformance.routing_log` and
+  `conformance.routing_evidence_dir` hints let the suite validate a target
+  repository's routing log instead of a suite-owned fixture.
 
 ### Verify result
 
 - Stage ids use the matrix grammar `<tier>:<lane>/<destination>`; legacy stage
-  ids stay unchanged as bare tier ids. A matrix stage carries structured
-  optional `lane` and `destination` fields, required whenever the id carries a
-  matrix suffix.
+  ids remain unchanged, including non-slug ids. A matrix stage must carry
+  structured `lane` and `destination` fields equal to the id segments.
 - Top-level `selection` carries the effective `lanes` and `destinations` lists
   for a filtered run. Absent selection means the full declared matrix. A result
   with selection is filtered evidence and must never be cited as a
-  full-matrix pass.
+  full-matrix pass. Conformance expands profile × lanes × destinations ×
+  selection and checks stage coverage, not only declared fields.
 - `resolved_destinations` records each resolved destination identity: `id`,
   `platform`, resolved `os` version, optional `device` and `arch`, and
   `identity_digest`. It is required for matrix runs with declared destinations;
-  legacy runs may omit it.
-- Verdict-cache key inputs now include `selection_digest` (over canonical
+  legacy runs may omit it. Resolved OS versions must satisfy the declared
+  constraints.
+- Verdict-cache key inputs include `selection_digest` (over canonical
   selection), `destination_digest` (over canonical resolved destinations), and
   `machine_attestation_digest` (copied from doctor), alongside the working-tree
-  hash and profile. A restricted run cannot replay as a full-matrix pass, and a
-  resolved point-release change invalidates stale verdicts.
-- `profile_tiers` is the profile's base tier ids in declaration order, not
-  generated matrix stage ids. It is cross-checked against the declaration's
-  profiles and tier order.
+  hash and profile. Exact canonical serialization and digest inputs are defined
+  in `schemas/SCHEMAS.md`; conformance and loglint recompute them. Matrix
+  results and replays require machine attestation identity. A restricted run
+  cannot replay as a full-matrix pass, and a resolved point-release change
+  invalidates stale verdicts.
+- `profile_tiers` is required for v0.5+ documents, uses base tier ids in
+  declaration order, and is cross-checked against the declaration's profiles
+  and tier order.
+- Flaky-rescued and declared non-deterministic stages are never replayed; the
+  conformance suite fails a replay that violates either rule.
 - Profiles select tiers; selection is orthogonal. UI stages are first-class
   `ui` tiers, not exclusions. Test-plan mapping remains adapter detail.
 
 ### Doctor report
 
 - `resolved_destinations` records the resolved identity for every configured
-  destination.
-- `machine_attestation.digest` is a sha256 over the canonical declaration
-  hash, toolchain check results, machine-fact presence statuses, and resolved
-  destination identities sorted by id. `verify-result` may copy this digest
-  into its cache key.
+  destination; each identity digest is recomputable from the canonical fields.
+- `machine_attestation.digest` is a sha256 over canonical JSON for the
+  declaration bytes hash, toolchain tool-check results, machine-fact presence
+  statuses, and resolved destination identities sorted by id. Conformance
+  recomputes it; verify-result copies it into cache identity. Doctor must not
+  trust an on-disk report for this value.
 - Checks carry optional `platform` and `destination` fields when conditional on
   a destination or platform. Platform-aware checks run only when the
   declaration configures that destination or platform; a legacy declaration
   without destinations keeps the legacy checks.
 
-### Routing record
+### Routing record and grammar
 
 - `failure_kind` adds `progress_invalid`, distinguishing a produced but
   malformed progress record (or one lacking required evidence) from
   `progress_missing`, where no progress record exists.
 - Failure-kind values use one canonical lowercase snake_case spelling. Internal
   spellings map to a schema value before a record is written.
-- Routing details that name files use repository-relative paths.
+- Routing scope paths are enforced as repository-relative by grammar rule G10
+  (grammar version 0.2); legacy logs remain schema-valid, and details that name
+  files use repository-relative paths.
+- G8 resolves, schema-validates, and digest-checks cited verify-results, rejects
+  flaky-rescued replays, counts only valid documents as resolved, and handles a
+  missing `started_at` as a violation. Missing `jsonschema` fails loudly.
+- The conformance suite validates the target's declared `conformance.routing_log`
+  (records against schema and sequence against G1–G10) instead of passing a
+  suite-owned fixture.
 
 ### Evidence durability and conformance
 
 - Cited verify-results, result bundles, logs, progress records, and runner
   transcripts are copied into a run-owned evidence directory before worktree or
   runner cleanup. A path cited by a result must still resolve after cleanup.
-- The conformance suite now runs a routing-log grammar fixture check and schema
-  negative cases for malformed declarations, selections, destinations, and
-  routing records. The grammar lint reports denominators and warns on gate
-  activity with zero evidence citations.
+- Conformance adds cross-document verify checks: declared matrix/profile/selection
+  expansion, pass stage coverage, stage identity consistency, verdict/stage
+  linkage, resolved destinations and OS constraints, canonical digest
+  recomputation, profile tiers, and replay prohibitions.
+- The reference adapter now emits v0.5 envelopes with machine attestation and
+  cache identity. The self-test fails loudly without `jsonschema`, tests
+  matrix/replay/digest sabotage cases directly, and checks the installer's
+  malformed-marker fail-closed behaviour separately.
 
 ## History candidates and backlog dispositions
 
@@ -132,9 +156,9 @@ disposed here.
 | Cross-check `profile_tiers` against the declaration | **Accepted** | `profile_tiers` is defined as base tier ids; conformance cross-checks it against the declaration's profiles and tier order. |
 | Add `progress_invalid` to the failure-kind enum | **Accepted** | Added to `routing-record.failure_kind` with its distinction from `progress_missing`. |
 | Align failure-kind spellings | **Accepted** | Schema description records canonical lowercase snake_case spelling and requires mapping internal spellings before writing. |
-| Wire the routing grammar lint into conformance | **Accepted** | Conformance includes a routing grammar fixture check against the production fixture, and the self-test exercises it. |
+| Wire the routing grammar lint into conformance | **Accepted** | Conformance validates the target's declared `conformance.routing_log` against routing-record schema and grammar G1–G10; the self-test exercises the lint. |
 | Lint denominators and zero-citation warning | **Accepted** | Lint output reports checked and resolved counts; gate activity citing zero evidence warns instead of passing vacuously. |
-| Repository-relative paths in routing details | **Accepted** | Scope paths are constrained to repository-relative form; `detail` descriptions and routing guidance require repository-relative file paths; conformance negative cases cover absolute and parent-relative paths. |
+| Repository-relative paths in routing details | **Accepted** | Grammar rule G10 enforces repository-relative `scope.reads` and `scope.writes` paths for new logs; legacy logs remain schema-valid; `detail` descriptions and routing guidance require repository-relative file paths. |
 | Persist verifier and node evidence independently of runner lifetime | **Accepted** | Added the Loop contract's Evidence durability clause; the evidence layout requires copying cited evidence into the run directory before cleanup. |
 | Runner transcripts in the evidence layout | **Accepted** | The evidence layout records `transcript.txt` per node and verifier; transcripts are kept in the evidence directory, not reconstructed from console history. |
 | Rewrite schema descriptions for readability | **Accepted** | All changed schemas and `progress`, `tool-cache`, and `routing-record` descriptions received a readability pass with no intended semantic change. |

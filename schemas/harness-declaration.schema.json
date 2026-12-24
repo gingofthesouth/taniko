@@ -59,6 +59,16 @@
         "probe_file": {
           "type": "string",
           "description": "A writable source file the conformance suite may temporarily corrupt and restore to prove that verify fails on broken code. It must be inside sandbox.writable. Destructive checks are skipped when it is absent."
+        },
+        "routing_log": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional repository-relative path to a routing log the conformance suite should validate with the grammar lint and target evidence checks. Omit to skip the target routing-log check."
+        },
+        "routing_evidence_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional repository-relative run evidence directory passed as --evidence-dir when validating conformance.routing_log."
         }
       }
     },
@@ -403,8 +413,8 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 100,
-                "pattern": "^(latest|(?:[<>=]=?\\s*)?[0-9]+(?:\\.[0-9]+){0,2}(?:\\s+(?:[<>=]=?\\s*)?[0-9]+(?:\\.[0-9]+){0,2})*)$",
-                "description": "Operating-system constraint. Use 'latest', an exact version such as '27.1', or a range such as '>=27.0 <28.0'. The adapter picks the newest installed runtime that matches, records the resolved version in doctor and evidence, and includes the resolved identity in the destination digest. When the installed runtime changes, the digest changes and cached verdicts for that destination must not replay."
+                "pattern": "^(latest|[0-9]+(?:\\.[0-9]+){0,2}|(?:<=|>=|<|>|=)\\s*[0-9]+(?:\\.[0-9]+){0,2}(?:\\s+(?:<=|>=|<|>|=)\\s*[0-9]+(?:\\.[0-9]+){0,2})*)$",
+                "description": "Operating-system constraint. Use 'latest', one exact version such as '27.1', or one or more comparators such as '>=27.0 <28.0'. Do not mix a bare version with comparators. The adapter picks the newest installed runtime that matches, records the resolved version in doctor and evidence, and includes the resolved identity in the destination digest. When the installed runtime changes, the digest changes and cached verdicts for that destination must not replay."
               }
             }
           }
@@ -459,7 +469,7 @@
           "items": {
             "$ref": "#/$defs/stage_id"
           },
-          "description": "Optional list of stages that are not deterministic on this project. A verdict containing one of these stages must not be cached or replayed. An entry may be a full matrix stage id such as 'unit:macos/mac' (matches only that stage) or a bare tier id such as 'unit' (matches every generated lane/destination stage for that tier). Matching is deterministic: exact stage-id match first, then bare tier-id match. A legacy declaration without lanes matches bare tier ids against its bare stage ids."
+          "description": "Optional denylist of stages that are not deterministic on this project. A verdict containing one of these stages must not be cached or replayed. An entry may be a full matrix stage id such as 'unit:macos/mac' (matches that stage), a bare tier id such as 'unit' (matches every generated lane/destination stage for that tier), or a legacy bare stage id. Matching is a union: a stage matches when the entry equals its exact stage id or its tier id. Exact stage-id matching is not a precedence exception; both forms deny replay."
         }
       },
       "description": "The verification loop, its budgets, and the optional matrix of lanes and destinations.",
@@ -473,6 +483,18 @@
           "then": {
             "required": [
               "destinations"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "destinations"
+            ]
+          },
+          "then": {
+            "required": [
+              "lanes"
             ]
           }
         }

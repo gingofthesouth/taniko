@@ -114,14 +114,13 @@
     "scope": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Declared on enter for model nodes. Write sets define fan-out independence: siblings spawned by the same fanout must have disjoint writes, and the grammar lint checks this from the log. Read overlap is allowed because the harness cache handles shared reads. Paths are repository-relative.",
+      "description": "Declared on enter for model nodes. Write sets define fan-out independence: siblings spawned by the same fanout must have disjoint writes, and the grammar lint checks this from the log. Read overlap is allowed because the harness cache handles shared reads. Paths should be repository-relative; new logs are checked by grammar rule G10, while legacy logs remain schema-valid.",
       "properties": {
         "reads": {
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+            "minLength": 1
           },
           "uniqueItems": true,
           "description": "Repository-relative file paths or globs. Files or paths the node may read."
@@ -130,8 +129,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+            "minLength": 1
           },
           "uniqueItems": true,
           "description": "Repository-relative file paths or globs. Paths the node may write. Siblings under one fan-out must not overlap."

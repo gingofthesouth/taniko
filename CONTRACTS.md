@@ -129,8 +129,8 @@ Flaky tests are a contract violation, to be fixed or quarantined — a nondeterm
 - Verdicts cached and replayed, keyed by working-tree *content*, never timestamps.
 - Replay permitted on an unchanged tree as legitimate evidence — typically turning a minute-scale verify into a sub-second one.
 - Cache keys MUST include the verification profile, so a partial-tier pass can never replay as a full one.
-- Cache keys MUST include lane and destination selection when present, and the machine attestation digest that covers resolved destination identity. A filtered run must not replay a full-matrix verdict, and a resolved point-release change must invalidate cached verdicts.
-- Both pass and fail verdicts are cacheable. Verdicts containing a stage declared non-deterministic are never cached or replayed.
+- Cache keys MUST include lane and destination selection when present, the resolved destination digest, and the machine attestation digest that covers resolved destination identity. Digest inputs and canonical serialization are defined in [schemas/SCHEMAS.md](schemas/SCHEMAS.md#canonical-serialization-and-digests). A filtered run must not replay a full-matrix verdict, and a resolved point-release change must invalidate cached verdicts.
+- Both pass and fail verdicts are cacheable. Verdicts containing a stage declared non-deterministic, and verdicts rescued by a declared flaky rerun, are never cached or replayed.
 
 Replay legitimacy rests entirely on determinism (every flaky test poisons cache validity). In practice this is the highest-value caching mechanism in the architecture: the expensive redundant observation in a build-and-test workflow is the verify run itself.
 
@@ -147,10 +147,10 @@ Tier names and commands are project-specific — an iOS project's tiers might be
 
 **What it requires.**
 
-- A declaration MAY define a verification matrix: lanes, which are independent verification targets or configurations, and destinations, which are the runtimes where a lane runs. Each has a stable id. A declaration without lanes expands to one implicit legacy lane; its stage ids stay bare tier ids.
-- A lane declares the tiers it runs and the destinations it runs on. A full verification runs every declared lane on every one of its destinations, in global tier order.
+- A declaration MAY define a verification matrix: lanes, which are independent verification targets or configurations, and destinations, which are the runtimes where a lane runs. Each has a stable id. Lanes and destinations are declared together; a declaration with no lanes is a legacy declaration and declares no destinations. Its stage ids stay bare tier ids.
+- A lane declares the tiers it runs and the destinations it runs on. Every declared destination is referenced by at least one lane. A full verification runs every declared lane on every one of its destinations, in global tier order.
 - A named profile selects tiers only. Lane and destination selection is an orthogonal run filter. Selection and resolved destination identity are part of evidence identity and the verdict-cache key, so a filtered run can never present itself as a full-matrix pass.
-- Matrix stage ids use `<tier>:<lane>/<destination>`; legacy stage ids stay unchanged. Evidence carries structured lane and destination fields for matrix stages. A declared non-deterministic stage matches an exact stage id first, then a bare tier id against all matrix stages for that tier.
+- Matrix stage ids use `<tier>:<lane>/<destination>`; legacy stage ids remain unchanged, including non-slug legacy ids. Evidence carries structured lane and destination fields for matrix stages, and they must match the id segments. A declared non-deterministic stage is a denylist entry: it matches when equal to the exact stage id or to the stage's tier id. Both forms deny replay; there is no precedence exception.
 - A destination declares a platform and an OS constraint: `latest`, an exact version, or a range such as `>=27.0 <28.0`. The adapter selects the newest installed runtime that matches, records the resolved runtime in doctor and evidence, and includes the resolved identity in the destination digest. When a point release changes the resolved runtime, the digest changes and cached verdicts for that destination do not replay.
 - Adapters own platform discovery and test-plan mapping. The contracts require the identities and evidence; they do not prescribe how a platform resolves a runtime.
 
@@ -159,7 +159,7 @@ Tier names and commands are project-specific — an iOS project's tiers might be
 **What it requires.**
 
 - Evidence survives the lifetime of the process that produced it. Cited verify-results, result bundles, logs, progress records, and runner transcripts are copied into a run-owned evidence directory before worktree or runner cleanup. A path cited by a result must still resolve after cleanup.
-- Runner transcripts are recorded in the evidence directory, not reconstructed from console history. Routing details that name files use repository-relative paths.
+- Runner transcripts are recorded in the evidence directory, not reconstructed from console history. Routing details and scope paths that name files use repository-relative paths; the grammar lint enforces that rule for scope paths.
 
 #### Compact, bounded feedback
 

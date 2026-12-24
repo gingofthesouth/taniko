@@ -107,10 +107,12 @@ adoption/install-skills.sh --tool claude --user    # your ~/.claude/skills
 
 The installer is idempotent — re-run it to refresh; the `AGENTS.md` index is
 rewritten between its markers and everything else is left untouched, and
-malformed skill-index markers fail closed before `AGENTS.md` is modified. After
-installing, run the **taniko-protect-gates** checklist to finish deny-rule
-setup — installation puts the skills in place, but tamper isolation is only
-real once your agent CLI's permission layer enforces it.
+malformed skill-index markers (orphan, reversed, duplicate, or inline) fail
+closed before `AGENTS.md` or skill files are modified. Run
+`adoption/test-install-skills.sh` to smoke-test all six modes and the malformed
+marker cases. After installing, run the **taniko-protect-gates** checklist to
+finish deny-rule setup — installation puts the skills in place, but tamper
+isolation is only real once your agent CLI's permission layer enforces it.
 
 ## Guidance and configuration
 

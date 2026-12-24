@@ -109,7 +109,7 @@ Writing a failing test first, then making it pass. The failing run proves the te
 `conformance/reference-adapter/` — the smallest fully conforming harness (~250 lines of Python). Read it as specification-by-example when building your own adapter; the conformance suite also uses it as its test fixture.
 
 ### Routing log
-The append-only JSONL record of every routing decision a graph run made: enters, exits, spawns, retries, escalations, with inputs and evidence references. It exists so any run can be replayed and any misroute diagnosed as a graph bug rather than a mystery. Schema: `schemas/routing-record.schema.json`; sequence rules: `schemas/routing-log-grammar.md` (rules G1–G9); executable check: `conformance/loglint.py`.
+The append-only JSONL record of every routing decision a graph run made: enters, exits, spawns, retries, escalations, with inputs and evidence references. It exists so any run can be replayed and any misroute diagnosed as a graph bug rather than a mystery. Schema: `schemas/routing-record.schema.json`; sequence rules: `schemas/routing-log-grammar.md` (rules G1–G10); executable check: `conformance/loglint.py`.
 
 ### Sandbox boundary
 The declared split between writable, read-only, and forbidden paths, enforced outside the model by the harness. Critically, it must protect the verifiers and their configuration from the agent being verified — an agent that can edit its own exam eventually will.
@@ -130,7 +130,7 @@ A mismatch discovered by pressing real code against the generic schemas ("strain
 One ordered step of verification, cheapest first — typically static checks, then unit tests, then integration/UI tests. The loop runs tiers in order and stops at the first failure: no point spending a nine-minute UI run on code that doesn't compile. UI tests are a first-class tier with the `ui` cost class, not an exclusion. Tier names and commands are per-project; the ordering is contractual.
 
 ### Non-deterministic stage
-A stage the declaration marks as not producing a stable verdict, such as a known flaky UI suite. A verdict containing one is never cached or replayed. The declaration may name either a full matrix stage id (matching only that stage) or a bare tier id (matching every matrix stage for that tier); exact stage-id matching takes precedence.
+A stage the declaration marks as not producing a stable verdict, such as a known flaky UI suite. A verdict containing one is never cached or replayed. The declaration is a denylist: it may name a full matrix stage id (matching that stage) or a bare tier id (matching every matrix stage for that tier). Matching is a union; there is no precedence exception.
 
 ### Tool cache
 A cache of tool outputs keyed by tool, arguments, and a content hash of inputs. A hit is served without re-running the tool or asking the model. Invalidated by content hash, never by time. Schema: `schemas/tool-cache.schema.json`.

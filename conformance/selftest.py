@@ -20,6 +20,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import canonical
+import checks as conformance_checks
+
 HERE = Path(__file__).resolve().parent
 REF = HERE / "reference-adapter"
 
@@ -59,6 +62,11 @@ def statuses(report_json: str) -> dict[str, str]:
 
 
 def main() -> int:
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError:
+        print("SELFTEST: FAIL — jsonschema is not installed; install it or run through uv")
+        return 1
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -73,14 +81,10 @@ def main() -> int:
         bad = [c for c in report["checks"] if c["status"] == "fail"]
         if bad:
             failures.append(f"clean fixture FAILs: {[c['id'] for c in bad]}")
-        try:
-            from jsonschema import Draft202012Validator
-            schema = json.loads((HERE / "conformance-report.schema.json").read_text())
-            errs = list(Draft202012Validator(schema).iter_errors(report))
-            if errs:
-                failures.append(f"suite --json violates its own schema: {errs[0].message}")
-        except ImportError:
-            pass
+        schema = json.loads((HERE / "conformance-report.schema.json").read_text())
+        errs = list(Draft202012Validator(schema).iter_errors(report))
+        if errs:
+            failures.append(f"suite --json violates its own schema: {errs[0].message}")
         print(f"clean:          exit {code}, "
               f"{report['summary']['pass']}p/{report['summary']['fail']}f/"
               f"{report['summary']['warn']}w/{report['summary']['skip']}s")
@@ -133,57 +137,111 @@ def main() -> int:
             failures.append("loglint did not fail on a truncated log")
         else:
             print("loglint truncated: exit 1 (caught)")
+        path_log = tmp / "relative-path.jsonl"
+        path_lines = (fixture / "routing.jsonl").read_text().replace(
+            'support\\/graph\\/demo-scratch-a.md', '..\\/escape.md')
+        path_log.write_text(path_lines)
+        proc = subprocess.run([sys.executable, str(lint), str(path_log), "--evidence-dir", str(fixture)],
+                              capture_output=True, text=True)
+        if proc.returncode == 0 or "G10" not in proc.stdout:
+            failures.append("loglint did not reject a parent-relative scope path (G10)")
+        else:
+            print("loglint relative path: exit 1 (G10 caught)")
 
-        # 4. Schema negative cases for v0.5 matrix/selection/destination/record rules.
-        try:
-            from jsonschema import Draft202012Validator
-            def valid(schema_name: str, instance: dict) -> bool:
-                schema = json.loads((HERE.parent / "schemas" / f"{schema_name}.schema.json").read_text())
-                return not list(Draft202012Validator(schema).iter_errors(instance))
-            # selection requires both lane and destination lists
-            vr = json.loads((HERE.parent / "schemas/examples/verify-result.example.json").read_text())
-            bad = json.loads(json.dumps(vr)); bad["selection"] = {"lanes": ["ios"]}
-            if valid("verify-result", bad):
-                failures.append("verify-result accepted selection without destinations")
-            bad = json.loads(json.dumps(vr)); bad["cache"].pop("selection_digest", None)
-            if valid("verify-result", bad):
-                failures.append("verify-result accepted selection without cache.selection_digest")
-            bad = json.loads(json.dumps(vr)); bad["cache"].pop("destination_digest", None)
-            if valid("verify-result", bad):
-                failures.append("verify-result accepted resolved_destinations without cache.destination_digest")
-            # matrix stage id requires structured lane/destination
-            bad = json.loads(json.dumps(vr))
-            for s in bad["stages"]:
-                s.pop("lane", None)
-                s.pop("destination", None)
-                break
-            if valid("verify-result", bad):
-                failures.append("verify-result accepted matrix stage without lane/destination")
-            # resolved destination requires identity digest
-            dr = json.loads((HERE.parent / "schemas/examples/doctor-report.example.json").read_text())
-            bad = json.loads(json.dumps(dr)); bad["resolved_destinations"][0].pop("identity_digest")
-            if valid("doctor-report", bad):
-                failures.append("doctor-report accepted resolved destination without identity_digest")
-            # routing scope paths must be repository-relative; progress_invalid is canonical
-            rec = json.loads((HERE.parent / "schemas/examples/routing-record.example.json").read_text())
-            bad = json.loads(json.dumps(rec)); bad["scope"] = {"writes": ["../escape.txt"]}
-            if valid("routing-record", bad):
-                failures.append("routing-record accepted a parent-relative scope path")
-            good = json.loads(json.dumps(rec)); good["failure_kind"] = "progress_invalid"
-            if not valid("routing-record", good):
-                failures.append("routing-record rejected progress_invalid failure_kind")
-            # invalid declaration matrix and OS constraint
-            decl = json.loads((HERE.parent / "schemas/examples/harness-declaration.example.json").read_text())
-            bad = json.loads(json.dumps(decl)); bad["verify"].pop("destinations")
-            if valid("harness-declaration", bad):
-                failures.append("harness-declaration accepted lanes without destinations")
-            bad = json.loads(json.dumps(decl)); bad["verify"]["destinations"][0]["os"] = "maybe"
-            if valid("harness-declaration", bad):
-                failures.append("harness-declaration accepted invalid OS constraint")
-            print("schema negative cases: matrix, selection, destination, routing checks enforced")
-        except ImportError:
-            pass
+        # 4. Schema negative cases and matrix/doc sabotage checks.
+        def valid(schema_name: str, instance: dict) -> bool:
+            schema = json.loads((HERE.parent / "schemas" / f"{schema_name}.schema.json").read_text())
+            return not list(Draft202012Validator(schema).iter_errors(instance))
 
+        vr = json.loads((HERE.parent / "schemas/examples/verify-result.example.json").read_text())
+        dr = json.loads((HERE.parent / "schemas/examples/doctor-report.example.json").read_text())
+        decl = json.loads((HERE.parent / "schemas/examples/harness-declaration.example.json").read_text())
+        rec = json.loads((HERE.parent / "schemas/examples/routing-record.example.json").read_text())
+
+        bad = json.loads(json.dumps(vr)); bad["selection"] = {"lanes": ["ios"]}
+        if valid("verify-result", bad):
+            failures.append("verify-result accepted selection without destinations")
+        bad = json.loads(json.dumps(vr)); bad["cache"].pop("selection_digest", None)
+        if valid("verify-result", bad):
+            failures.append("verify-result accepted selection without cache.selection_digest")
+        bad = json.loads(json.dumps(vr)); bad["cache"].pop("destination_digest", None)
+        if valid("verify-result", bad):
+            failures.append("verify-result accepted resolved_destinations without cache.destination_digest")
+        bad = json.loads(json.dumps(vr))
+        bad["stages"][0].pop("lane", None); bad["stages"][0].pop("destination", None)
+        if valid("verify-result", bad):
+            failures.append("verify-result accepted matrix stage without lane/destination")
+        bad = json.loads(json.dumps(dr)); bad["resolved_destinations"][0].pop("identity_digest")
+        if valid("doctor-report", bad):
+            failures.append("doctor-report accepted resolved destination without identity_digest")
+        good = json.loads(json.dumps(rec)); good["failure_kind"] = "progress_invalid"
+        if not valid("routing-record", good):
+            failures.append("routing-record rejected progress_invalid failure_kind")
+        bad = json.loads(json.dumps(decl)); bad["verify"].pop("lanes")
+        if valid("harness-declaration", bad):
+            failures.append("harness-declaration accepted destinations without lanes")
+        bad = json.loads(json.dumps(decl)); bad["verify"].pop("destinations")
+        if valid("harness-declaration", bad):
+            failures.append("harness-declaration accepted lanes without destinations")
+        for bad_os in ("maybe", "27.0 28.0", "27.0 >=28.0", ">=27.0 <28.0 29"):
+            bad = json.loads(json.dumps(decl)); bad["verify"]["destinations"][0]["os"] = bad_os
+            if valid("harness-declaration", bad):
+                failures.append(f"harness-declaration accepted invalid OS constraint {bad_os!r}")
+
+        # Matrix declaration check on a positive and a destinations-only declaration.
+        target_example = conformance_checks.Target(
+            root=HERE.parent,
+            declaration_path=HERE.parent / "schemas/examples/harness-declaration.example.json",
+            declaration=decl,
+        )
+        if conformance_checks.check_matrix_consistent(target_example).status != "PASS":
+            failures.append("matrix-consistent rejected the valid example declaration")
+        bad_decl = json.loads(json.dumps(decl)); bad_decl["verify"].pop("lanes")
+        bad_target = conformance_checks.Target(
+            root=HERE.parent,
+            declaration_path=HERE.parent / "schemas/examples/harness-declaration.example.json",
+            declaration=bad_decl,
+        )
+        if conformance_checks.check_matrix_consistent(bad_target).status != "FAIL":
+            failures.append("matrix-consistent accepted destinations without lanes")
+
+        # Cross-document matrix/doc checks via the same helper the suite uses.
+        base = conformance_checks.verify_doc_problems(decl, vr, "full")
+        if base:
+            failures.append(f"verify-result example failed cross-document checks: {base}")
+        # filtered-as-full: strip selection/resolved/cache from a pass doc with one stage
+        pass_doc = json.loads(json.dumps(vr))
+        pass_doc["verdict"] = "pass"
+        pass_doc["stages"] = [{"id": "lint:ios/iphone", "cost_class": "static", "verdict": "pass", "duration_ms": 1, "lane": "ios", "destination": "iphone"}]
+        pass_doc.pop("failed_stage", None); pass_doc.pop("feedback", None)
+        pass_doc.pop("selection", None); pass_doc.pop("resolved_destinations", None)
+        pass_doc["cache"] = {"replayed": False}
+        if not any("declared stages" in p for p in conformance_checks.verify_doc_problems(decl, pass_doc, "full")):
+            failures.append("cross-document check accepted filtered pass as full matrix")
+        # mismatched lane fields
+        bad = json.loads(json.dumps(vr)); bad["stages"][0]["lane"] = "macos"
+        if not conformance_checks.verify_doc_problems(decl, bad, "full"):
+            failures.append("cross-document check accepted mismatched lane field")
+        # fake selection digest
+        bad = json.loads(json.dumps(vr)); bad["cache"]["selection_digest"] = "0" * 64
+        if not conformance_checks.verify_doc_problems(decl, bad, "full"):
+            failures.append("cross-document check accepted fake selection_digest")
+        # point-release change without cache invalidation
+        bad = json.loads(json.dumps(vr)); target = bad["resolved_destinations"][0]
+        target["os"] = "27.2"; target["identity_digest"] = canonical.destination_identity_digest(target)
+        if not any("destination_digest" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full")):
+            failures.append("cross-document check accepted stale destination_digest after point release")
+        # non-deterministic replay
+        non_det_decl = json.loads(json.dumps(decl)); non_det_decl["verify"]["non_deterministic_stages"] = ["unit"]
+        bad = json.loads(json.dumps(vr)); bad["cache"]["replayed"] = True
+        if not any("non-deterministic" in p for p in conformance_checks.verify_doc_problems(non_det_decl, bad, "full")):
+            failures.append("cross-document check accepted replay of a non-deterministic stage")
+        # flaky rescue replay
+        bad = json.loads(json.dumps(vr)); bad["cache"]["replayed"] = True
+        bad["stages"][-1]["flaky_passed"] = ["ExampleTests/testFlaky"]
+        if not any("flaky" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full")):
+            failures.append("cross-document check accepted replay of a flaky-rescued verdict")
+        print("schema and matrix/doc sabotage checks: passed")
     if failures:
         print("\nSELFTEST: FAIL")
         for f in failures:

@@ -83,9 +83,9 @@
   "cache": {
     "replayed": false,
     "tree_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "selection_digest": "c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2",
-    "destination_digest": "d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3",
-    "machine_attestation_digest": "b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef"
+    "selection_digest": "ab353817102d324338b93b2c041cb8aed2136f791c4fa72be3d28ba5e85d787f",
+    "destination_digest": "a52505c0b7757c7b44078a6b9c8fe5b70565d1d4b35d3f2c26a97182a2469b8c",
+    "machine_attestation_digest": "5787c02a5a13029bf5f1a46482a8019e63e39f6981ea10c33eaeeff234ec4e82"
   },
   "attempt": {
     "number": 2,
@@ -122,7 +122,7 @@
       "device": "iPhone 17",
       "arch": "arm64",
       "os": "27.1",
-      "identity_digest": "a8f5f167f44f4964e6c998dee827110c1a1f0e6b2b4d6a6f7b8c9d0e1f2a3b4c"
+      "identity_digest": "fae92b40fd84bbbe48650374ffb5721faa87aadff5f36b102076e3e317dae7de"
     }
   ]
 }

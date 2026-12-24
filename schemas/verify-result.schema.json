@@ -67,8 +67,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)?$",
-            "description": "Stage identifier. Legacy runs use the bare tier id such as 'unit'. Matrix runs use '<tier>:<lane>/<destination>', for example 'unit:ios/iphone'. Legacy ids stay unchanged."
+            "minLength": 1,
+            "description": "Stage identifier. Legacy stage ids are preserved as written. Matrix stages use '<tier>:<lane>/<destination>', for example 'unit:ios/iphone'. A stage id matching that matrix grammar must carry matching structured lane and destination fields."
           },
           "cost_class": {
             "enum": [
@@ -150,20 +150,43 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "id": {
-                  "pattern": ":"
-                }
-              },
               "required": [
                 "id"
-              ]
+              ],
+              "properties": {
+                "id": {
+                  "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$"
+                }
+              }
             },
             "then": {
               "required": [
                 "lane",
                 "destination"
               ]
+            }
+          },
+          {
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "lane"
+                  ]
+                },
+                {
+                  "required": [
+                    "destination"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "properties": {
+                "id": {
+                  "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$"
+                }
+              }
             }
           }
         ]
@@ -256,17 +279,17 @@
         "selection_digest": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$",
-          "description": "sha256 over the canonical top-level selection. Present when selection is present and must be part of the verdict-cache key so restricted and full-matrix runs never share a cache entry."
+          "description": "sha256 of canonical JSON for the selection object with lanes and destinations sorted ascending. Required when selection is present and part of the verdict-cache key."
         },
         "destination_digest": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$",
-          "description": "sha256 over the canonical resolved_destinations array. Present when resolved_destinations is present and must be part of the verdict-cache key so a resolved runtime change invalidates stale verdicts."
+          "description": "sha256 of canonical JSON for resolved_destinations sorted by id, including id, platform, os, optional device/arch when present, and identity_digest. Required when resolved_destinations is present and part of the verdict-cache key."
         },
         "machine_attestation_digest": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$",
-          "description": "Digest copied from doctor-report.machine_attestation.digest when doctor ran for this session. Include it in the verdict-cache key; a point-release change in a resolved destination changes the digest."
+          "description": "Digest copied from doctor-report.machine_attestation.digest when doctor ran for this session. Required on matrix results and replays of v0.5 or newer documents. Include it in the verdict-cache key; a point-release change in a resolved destination changes the digest."
         }
       }
     },
@@ -342,10 +365,11 @@
     "profile_tiers": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
       },
       "minItems": 1,
-      "description": "Declared tier ids this profile contains, self-reported in declaration order. These are base tier ids, not generated matrix stage ids. Consumers can check the stages array against this list, and conformance cross-checks both against the harness declaration. A full-profile document that omits a listed tier other than a legal skip is dishonest."
+      "description": "Declared tier ids this profile contains, self-reported in declaration order. These are base tier ids, not generated matrix stage ids. Consumers cross-check both the stages array and profile_tiers against the harness declaration. A full-profile document that omits a listed tier other than a legal skip is dishonest."
     },
     "selection": {
       "type": "object",
@@ -414,7 +438,8 @@
         "properties": {
           "cache": {
             "required": [
-              "selection_digest"
+              "selection_digest",
+              "machine_attestation_digest"
             ]
           }
         }
@@ -433,8 +458,104 @@
         "properties": {
           "cache": {
             "required": [
-              "destination_digest"
+              "destination_digest",
+              "machine_attestation_digest"
             ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "not": {
+              "enum": [
+                "0.1.0",
+                "0.2.0",
+                "0.3.0",
+                "0.4.0"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile_tiers"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version",
+          "cache"
+        ],
+        "properties": {
+          "schema_version": {
+            "not": {
+              "enum": [
+                "0.1.0",
+                "0.2.0",
+                "0.3.0",
+                "0.4.0"
+              ]
+            }
+          },
+          "cache": {
+            "required": [
+              "replayed"
+            ],
+            "properties": {
+              "replayed": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "cache": {
+            "required": [
+              "machine_attestation_digest"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "cache"
+        ],
+        "properties": {
+          "cache": {
+            "required": [
+              "replayed"
+            ],
+            "properties": {
+              "replayed": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "stages": {
+            "items": {
+              "properties": {
+                "flaky_passed": {
+                  "maxItems": 0
+                }
+              }
+            }
           }
         }
       }

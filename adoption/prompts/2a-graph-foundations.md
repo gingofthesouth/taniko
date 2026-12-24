@@ -13,7 +13,7 @@ has a conformant harness and loop (doctor, verify, tamper isolation). This
 prompt builds the graph layer's foundations — everything up to, but not
 including, joins and gates (those are Prompt 2b). Orient with
 `../taniko/CONTRACTS.md` §3, `../taniko/schemas/routing-record.schema.json`,
-`../taniko/schemas/routing-log-grammar.md` (rules G1–G9), and
+`../taniko/schemas/routing-log-grammar.md` (rules G1–G10), and
 `../taniko/schemas/EVIDENCE-LAYOUT.md`.
 
 ## Ground rules

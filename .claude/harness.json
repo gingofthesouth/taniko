@@ -55,5 +55,9 @@
       }
     ],
     "budgets": { "max_attempts_total": 3 }
+  },
+  "conformance": {
+    "routing_log": "conformance/fixtures/finds-bug-run/routing.jsonl",
+    "routing_evidence_dir": "conformance/fixtures/finds-bug-run"
   }
 }
