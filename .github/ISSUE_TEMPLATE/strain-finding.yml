@@ -1,0 +1,108 @@
+name: Strain finding
+description: Report a specification, contract, schema, or conformance mismatch found by a real implementation.
+title: "Strain: "
+labels:
+  - strain
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Strain findings come from pressing real implementations against the
+        Tāniko contracts and schemas. Open one issue per spec-level change, or
+        an umbrella issue with links to related findings.
+
+        Keep the raw adoption log in your implementation repository. Post only
+        sanitised details here: no private consumer names, internal paths,
+        source excerpts, or confidential data.
+  - type: input
+    id: spec-version
+    attributes:
+      label: Tāniko specification version and commit tested
+      description: The version and commit SHA of this repository that the implementation was tested against.
+      placeholder: "v0.4.0 at <commit SHA>"
+    validations:
+      required: true
+  - type: textarea
+    id: implementation-context
+    attributes:
+      label: Implementation context
+      description: One short paragraph describing the consumer implementation, platform, and workflow that exposed the finding.
+      placeholder: "Example: a multi-scheme Xcode project with iOS and macOS destinations..."
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Tāniko does this finding affect?
+      options:
+        - Harness contract
+        - Loop contract
+        - Graph contract
+        - Schema
+        - Conformance suite
+        - Adoption or instructions
+        - Doctor or toolchain
+        - Multiple areas
+    validations:
+      required: true
+  - type: dropdown
+    id: classification
+    attributes:
+      label: Classification
+      description: Your best assessment of the mismatch.
+      options:
+        - Schema gap
+        - Contract gap
+        - Conformance shortfall
+        - Adapter detail
+        - Documentation or guidance
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: needed
+    attributes:
+      label: Needed
+      description: What the implementation needed to do.
+      placeholder: Describe the real task or workflow that exposed the mismatch.
+    validations:
+      required: true
+  - type: textarea
+    id: offered
+    attributes:
+      label: Offered
+      description: What the current specification, schema, or conformance suite provided.
+      placeholder: Describe the closest existing contract, field, or rule, and where it fell short.
+    validations:
+      required: true
+  - type: textarea
+    id: implemented
+    attributes:
+      label: Implemented
+      description: What the implementation did to work around or satisfy the need.
+      placeholder: Describe the adapter behavior, configuration addition, or contract extension.
+    validations:
+      required: true
+  - type: textarea
+    id: delta
+    attributes:
+      label: Delta and proposed specification change
+      description: What should change in Tāniko, or why this belongs to the adapter instead.
+      placeholder: State the proposed contract, schema, or conformance change and any compatibility concerns.
+    validations:
+      required: true
+  - type: textarea
+    id: redacted-evidence
+    attributes:
+      label: Redacted evidence or examples
+      description: Optional. Generic config fragments, schema snippets, stage identifiers, or links to a public implementation. Do not include secrets or private consumer details.
+    validations:
+      required: false
+  - type: checkboxes
+    id: confidentiality
+    attributes:
+      label: Confidentiality check
+      options:
+        - label: I removed private consumer names, internal paths, source excerpts, and confidential details from this report.
+          required: true
