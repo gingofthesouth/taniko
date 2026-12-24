@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Routing-log grammar lint (grammar version 0.1).
+"""Routing-log grammar lint (grammar version 0.2).
 
 JSON Schema validates individual routing records; this lint validates the
 SEQUENCE — the rules that only exist between records. Both are required for a
-log to be conformant. Rules G1-G9 are normative (see routing-log-grammar.md);
+log to be conformant. Rules G1-G10 are normative (see routing-log-grammar.md);
 each violation cites its rule.
 
 Usage:
@@ -23,7 +23,9 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-GRAMMAR_VERSION = "0.1"
+import canonical
+
+GRAMMAR_VERSION = "0.2"
 CLOCK_SKEW = timedelta(seconds=300)
 
 
@@ -31,10 +33,20 @@ def ts(record: dict) -> datetime:
     return datetime.fromisoformat(record["at"].replace("Z", "+00:00"))
 
 
-def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> list[str]:
+def lint_report(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> tuple[list[str], list[str], dict[str, int]]:
+    """Return (violations, warnings, stats). Lint() is the list-only wrapper."""
     v: list[str] = []
+    warnings: list[str] = []
+    stats = {
+        "records": len(records),
+        "verify_ref_citations": 0,
+        "verify_refs_checked": 0,
+        "verify_refs_resolved": 0,
+        "gate_records": 0,
+        "gate_records_citing_evidence": 0,
+    }
     if not records:
-        return ["G1: empty log"]
+        return ["G1: empty log"], warnings, stats
 
     # G1 — seq dense and monotonic from 0 (single-writer total order)
     seqs = [r.get("seq") for r in records]
@@ -99,7 +111,17 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
             if overlap:
                 v.append(f"G7: spawned siblings '{spawn_writes[i][0]}' and '{spawn_writes[j][0]}' share write scope {sorted(overlap)}")
 
-    # G8 — cited evidence resolves and is temporally plausible
+    # Count gate activity and evidence citations in the whole log.
+    stats["gate_records"] = sum(1 for r in records if r["node"].get("role") == "gate" or r["node"].get("type") == "gate")
+    for r in records:
+        if r.get("verify_ref"):
+            stats["verify_ref_citations"] += 1
+            if r["node"].get("role") == "gate" or r["node"].get("type") == "gate":
+                stats["gate_records_citing_evidence"] += 1
+    if stats["gate_records"] and stats["gate_records_citing_evidence"] == 0:
+        warnings.append("gate activity cites zero verify evidence (verify_ref) — a gate with no cited evidence may be passing vacuously")
+
+    # G8 — cited evidence resolves, validates, has coherent digests, and is plausible
     if evidence_dir is not None:
         run_start, run_end = times[0] - CLOCK_SKEW, times[-1] + CLOCK_SKEW
         vr_dir = evidence_dir / "verify-results"
@@ -109,6 +131,8 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
             if not ref or ref in seen:
                 continue
             seen.add(ref)
+            stats["verify_refs_checked"] += 1
+            before = len(v)
             doc_path = vr_dir / f"{ref}.json"
             if not doc_path.exists():
                 v.append(f"G8: verify_ref '{ref[:24]}…' (seq {r['seq']}) does not resolve to {doc_path.name} — a dangling reference in the evidence chain")
@@ -125,12 +149,46 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
                     for err in Draft202012Validator(schema).iter_errors(doc):
                         v.append(f"G8: {doc_path.name} violates verify-result schema: {err.message}")
                 except ImportError:
-                    pass
-            started = datetime.fromisoformat(doc["started_at"].replace("Z", "+00:00"))
-            if not (run_start <= started <= run_end):
-                v.append(f"G8: {doc_path.name} started_at {doc['started_at']} falls outside the run window "
-                         f"[{records[0]['at']} … {records[-1]['at']}] ±{int(CLOCK_SKEW.total_seconds())}s — "
-                         f"fabricated or reused evidence")
+                    v.append("G8: jsonschema is not installed — cannot validate cited evidence; install it (or run through uv)")
+            # Recomputed digest checks (canonical rules in schemas/SCHEMAS.md).
+            try:
+                resolved = doc.get("resolved_destinations", []) or []
+                if len({d.get("id") for d in resolved}) != len(resolved):
+                    v.append(f"G8: {doc_path.name} resolved_destinations has duplicate ids")
+                for dest in resolved:
+                    if canonical.destination_identity_digest(dest) != dest.get("identity_digest"):
+                        v.append(f"G8: {doc_path.name} destination '{dest.get('id')}' identity_digest does not match canonical identity")
+                for stage in doc.get("stages", []):
+                    parsed = canonical.parse_stage_id(stage.get("id", ""))
+                    if parsed and (stage.get("lane") != parsed["lane"] or stage.get("destination") != parsed["destination"]):
+                        v.append(f"G8: {doc_path.name} stage '{stage.get('id')}' lane/destination fields do not match its id")
+                if resolved:
+                    expected = canonical.destination_digest(doc["resolved_destinations"])
+                    if doc.get("cache", {}).get("destination_digest") != expected:
+                        v.append(f"G8: {doc_path.name} cache.destination_digest does not match resolved_destinations")
+                if doc.get("selection") is not None:
+                    expected = canonical.selection_digest(doc["selection"])
+                    if doc.get("cache", {}).get("selection_digest") != expected:
+                        v.append(f"G8: {doc_path.name} cache.selection_digest does not match selection")
+                if doc.get("cache", {}).get("replayed") and canonical.flaky_rescued(doc):
+                    v.append(f"G8: {doc_path.name} is a replay of a flaky-rescued verdict — flaky verdicts must not be replayed")
+            except Exception as e:  # noqa: BLE001
+                v.append(f"G8: {doc_path.name} digest validation failed: {e}")
+            started_raw = doc.get("started_at")
+            if not started_raw:
+                v.append(f"G8: {doc_path.name} is missing started_at — cannot attest evidence time")
+            else:
+                try:
+                    started = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+                except ValueError:
+                    v.append(f"G8: {doc_path.name} started_at is not a valid ISO timestamp: {started_raw}")
+                else:
+                    if not (run_start <= started <= run_end):
+                        v.append(f"G8: {doc_path.name} started_at {started_raw} falls outside the run window "
+                                 f"[{records[0]['at']} … {records[-1]['at']}] ±{int(CLOCK_SKEW.total_seconds())}s — "
+                                 f"fabricated or reused evidence")
+            if len(v) == before:
+                stats["verify_refs_resolved"] += 1
 
     # G9 — schema-conditional payloads (cheap re-check so the lint stands alone)
     for r in records:
@@ -141,8 +199,25 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
         if r["event"] == "spawn" and "parent_node_id" not in r:
             v.append(f"G9: spawn at seq {r['seq']} lacks parent_node_id")
 
-    return v
+    # G10 — paths named in scope are repository-relative (not absolute, no parent traversal)
+    for r in records:
+        scope = r.get("scope") or {}
+        for field in ("reads", "writes"):
+            for path in scope.get(field, []) or []:
+                normalized = path.replace("\\", "/")
+                if (normalized.startswith("/") or normalized.startswith("//")
+                        or normalized.startswith("~")
+                        or (len(normalized) > 1 and normalized[1] == ":" and normalized[0].isalpha())
+                        or ".." in normalized.split("/")):
+                    v.append(f"G10: {field} path '{path}' at seq {r['seq']} is not repository-relative")
 
+    return v, warnings, stats
+
+
+def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> list[str]:
+    """Compatibility wrapper returning only violations."""
+    violations, _, _ = lint_report(records, evidence_dir, schema_dir)
+    return violations
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -155,13 +230,21 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"error reading log: {e}", file=sys.stderr)
         return 2
-    violations = lint(records, args.evidence_dir, args.schema_dir)
+    violations, warnings, stats = lint_report(records, args.evidence_dir, args.schema_dir)
     if violations:
         print(f"LOGLINT FAIL (grammar {GRAMMAR_VERSION}): {len(violations)} violation(s)")
         for x in violations:
             print(" -", x)
         return 1
-    print(f"LOGLINT PASS (grammar {GRAMMAR_VERSION}): {len(records)} records, brackets balanced, evidence resolves")
+    if args.evidence_dir is None:
+        evidence_line = f"evidence refs: not checked ({stats['verify_ref_citations']} citation(s); pass --evidence-dir to resolve them)"
+    else:
+        evidence_line = (f"evidence refs: {stats['verify_refs_resolved']} of {stats['verify_refs_checked']} unique resolved "
+                         f"({stats['verify_ref_citations']} citation(s); {stats['gate_records_citing_evidence']} gate citation(s))")
+    for w in warnings:
+        print(f"LOGLINT WARN: {w}")
+    suffix = " with warnings" if warnings else ""
+    print(f"LOGLINT PASS (grammar {GRAMMAR_VERSION}{suffix}): {len(records)} records, brackets balanced; {evidence_line}")
     return 0
 
 

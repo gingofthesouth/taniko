@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:harness-declaration:0.4.0",
+  "$id": "urn:taniko:schema:harness-declaration:0.5.0",
   "title": "Harness Declaration",
-  "description": "The committed, per-repository declaration of what must be true: required toolchain, sandbox boundary, verify tiers, and budgets. Lives in the repo (e.g. .claude/harness.json) and changes in the same commit as the code that requires it. Contains no machine facts and no session state. Values may interpolate machine facts with ${machine.<key>}; every key so used must be listed in machine_facts.",
+  "description": "The committed, per-repository declaration of what must be true: required toolchain, sandbox boundary, verify tiers and budgets, commands, and an optional verification matrix. It lives in the repository (for example, .claude/harness.json) and changes in the same commit as the code that needs it. It contains no machine facts and no session state. Values may interpolate machine facts with ${machine.<key>}; every key used must be listed in machine_facts. Only schema_version, toolchain, sandbox, verify, and commands are required. Adapter-specific sections such as graph, lint, sources, or workspace are optional and are not part of this schema.",
   "type": "object",
   "required": [
     "schema_version",
@@ -15,7 +15,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "description": "Version of this schema the document conforms to.",
+      "description": "Version of this schema the declaration follows.",
       "pattern": "^\\d+\\.\\d+\\.\\d+$"
     },
     "commands": {
@@ -25,40 +25,50 @@
         "verify"
       ],
       "additionalProperties": false,
-      "description": "How to invoke this harness, so external tooling (the conformance suite, graph orchestrators, CI) needs no adapter-specific knowledge. argv arrays relative to the repo root, no shell interpretation.",
+      "description": "How external tools invoke this harness without adapter-specific knowledge: the conformance suite, graph orchestrators, and CI all use these argv arrays. Paths are relative to the repository root and no shell interprets the arrays.",
       "properties": {
         "doctor": {
           "$ref": "#/$defs/argv"
         },
         "verify": {
           "$ref": "#/$defs/argv",
-          "description": "The full-profile verify invocation."
+          "description": "Invocation for a full-profile verification over the whole declared matrix."
         },
         "profiles": {
           "type": "object",
-          "description": "Invocation per declared profile, e.g. {\"quick\": [\"bin/harness\", \"verify\", \"--quick\"]}. Keys must match verify.profiles.",
+          "description": "Invocation for each named profile, for example {\"quick\": [\"bin/harness\", \"verify\", \"--quick\"]}. Keys must match verify.profiles. Profile choice selects tiers; lane and destination selection is a separate runtime filter.",
           "additionalProperties": {
             "$ref": "#/$defs/argv"
           }
         },
         "json_flag": {
           "type": "string",
-          "description": "Flag appended to doctor/verify to get machine-readable output conforming to the doctor-report / verify-result schemas (e.g. \"--json\"). Omit if unsupported \u2014 conformance checks needing it will be skipped, and full conformance requires it."
+          "description": "Flag appended to doctor and verify to request machine-readable output that conforms to the doctor-report and verify-result schemas. Omit it when unsupported; conformance checks that need it are skipped, and full conformance requires it."
         },
         "no_cache_flag": {
           "type": "string",
-          "description": "Flag forcing a fresh verify run, bypassing the verdict cache."
+          "description": "Flag that forces a fresh verify run and bypasses the verdict cache."
         }
       }
     },
     "conformance": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Hints for the conformance suite only; no runtime behavior.",
+      "description": "Hints for the conformance suite only. They do not change runtime behaviour.",
       "properties": {
         "probe_file": {
           "type": "string",
-          "description": "A writable source file the suite may temporarily corrupt (and restore) to prove verify fails on broken code. Must be inside sandbox.writable. Destructive checks are skipped when absent."
+          "description": "A writable source file the conformance suite may temporarily corrupt and restore to prove that verify fails on broken code. It must be inside sandbox.writable. Destructive checks are skipped when it is absent."
+        },
+        "routing_log": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional repository-relative path to a routing log the conformance suite should validate with the grammar lint and target evidence checks. Omit to skip the target routing-log check."
+        },
+        "routing_evidence_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional repository-relative run evidence directory passed as --evidence-dir when validating conformance.routing_log."
         }
       }
     },
@@ -222,7 +232,7 @@
       "properties": {
         "preconditions": {
           "type": "array",
-          "description": "Provisioning steps run before tier 0: they FIX the environment (generate a gitignored file, warm a cache) rather than judge the code, and produce no verdict. A precondition failure is an 'error' (environment), never a 'fail' (code).",
+          "description": "Provisioning steps that run before tier 0. They fix the environment (for example, generate a gitignored file or warm a cache) instead of judging code, and they produce no verdict. A precondition failure is an 'error' (environment), never a 'fail' (code).",
           "items": {
             "type": "object",
             "required": [
@@ -257,7 +267,7 @@
         },
         "profiles": {
           "type": "object",
-          "description": "Named tier subsets for mid-task iteration, e.g. {\"quick\": [\"lint\", \"build\", \"targeted\"]}. 'full' is reserved and always means all tiers in order \u2014 it must not be declared here. Verdict caches MUST key on profile so a subset pass can never masquerade as a full pass, and only a full pass is done-evidence.",
+          "description": "Named tier subsets for mid-task iteration, for example {\"quick\": [\"lint\", \"build\", \"targeted\"]}. A profile selects tiers only. Lane and destination selection is an orthogonal runtime filter: it must be recorded in evidence and included in the verdict-cache key. A filtered run or a partial-profile run must never be reported as a full-matrix pass. 'full' is reserved and always means every declared tier in declaration order; do not declare it here. Every tier id in a profile must exist in verify.tiers, every invocation in commands.profiles must exist, and profile_tiers in evidence must match the declaration's profiles and tier order.",
           "propertyNames": {
             "not": {
               "const": "full"
@@ -275,7 +285,7 @@
         "tiers": {
           "type": "array",
           "minItems": 1,
-          "description": "Ordered cheapest-first. The loop runs tiers in array order and fails fast: never spend the UI-test tier on code that fails the static tier.",
+          "description": "Ordered cheapest-first. The loop runs tiers in array order and fails fast: never spend the UI tier on code that fails the static tier. Tier ids are stable base stage ids.",
           "items": {
             "type": "object",
             "required": [
@@ -306,7 +316,7 @@
                   "type": "string"
                 },
                 "minItems": 1,
-                "description": "argv whose exit code is the verdict: 0 pass, non-zero fail. Determinism is a contract requirement; flaky tiers are violations."
+                "description": "argv whose exit code is the verdict: 0 passes and non-zero fails. Determinism is required; flaky tiers violate the contract."
               },
               "timeout_seconds": {
                 "type": "integer",
@@ -315,26 +325,26 @@
               "expected_seconds": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "Measured typical warm cost. Informational: lets agents budget tier choice and lets eval spot regressions."
+                "description": "Measured typical warm cost. Informational: helps agents choose tiers and lets evaluation spot regressions."
               },
               "skippable": {
                 "type": "boolean",
                 "default": false,
-                "description": "True for tiers whose applicable work is adapter-computed and may be empty (e.g. a targeted-test tier when no changed files map to tests). A legal skip is recorded as verdict 'skipped' and counts as pass for ordering."
+                "description": "True when the applicable work for this tier is adapter-computed and may be empty, for example a targeted-test tier when no changed file maps to a test. A legal skip is recorded as verdict 'skipped' and counts as a pass for ordering."
               },
               "flaky_reruns": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 2,
                 "default": 0,
-                "description": "Failed-test reruns permitted at this tier. A pass rescued by a rerun MUST be disclosed in the result's flaky_passed list; undeclared retries and undisclosed flaky passes are contract violations. Nonzero values are a pragmatic bridge for suites with known flakiness (mirroring CI retry policy) \u2014 the end state is still fix or quarantine, and every flaky test also poisons verdict-cache validity.",
-                "$comment": "Capped at 2: beyond that, retrying is hiding a broken suite, not bridging one."
+                "description": "Failed-test reruns allowed at this tier. A pass rescued by a rerun must appear in the result's flaky_passed list; undeclared retries and hidden flaky passes violate the contract. Nonzero values are a temporary bridge for a suite with known flakiness. The end state is still to fix or quarantine the test, and every flaky pass prevents verdict replay.",
+                "$comment": "Capped at 2: beyond that, retrying hides a broken suite instead of bridging one."
               },
               "feedback_max_chars": {
                 "type": "integer",
                 "minimum": 200,
                 "default": 4000,
-                "description": "Upper bound on feedback details re-injected into the model. Bounded feedback is a contract requirement."
+                "description": "Upper bound on feedback details returned to the model. Bounded feedback is required by the contract."
               }
             }
           }
@@ -346,7 +356,7 @@
             "max_attempts_total": {
               "type": "integer",
               "minimum": 1,
-              "description": "Hard cap on verify attempts per task. Exhaustion produces an explicit failure with evidence \u2014 never a silent stop or downgraded success claim."
+              "description": "Hard cap on verify attempts per task. Exhaustion produces an explicit failure with evidence — never a silent stop or downgraded success claim."
             },
             "max_attempts_per_tier": {
               "type": "integer",
@@ -363,9 +373,132 @@
           },
           "required": [
             "max_attempts_total"
-          ]
+          ],
+          "description": "Hard limits for the verification loop. Hitting a limit produces an explicit failure with evidence, never a silent stop or a softened success claim."
+        },
+        "destinations": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Optional declared destinations for a verification matrix. Each destination has a stable id, a platform, and an OS constraint. When this array is absent, the declaration is a legacy single-target declaration: stages keep their bare tier ids and no destination is resolved. Ids must be unique within the declaration. The adapter resolves each constraint to a concrete runtime; doctor and evidence record the resolved identity. A resolved point-release change must change the destination identity digest and invalidate cached verdicts.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "platform",
+              "os"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/slug",
+                "description": "Stable destination id, unique in this declaration. Matrix stage ids use it after the lane slash."
+              },
+              "platform": {
+                "$ref": "#/$defs/slug",
+                "description": "Adapter-defined platform token, for example ios, macos, linux, or browser. The adapter owns how a platform is discovered and checked."
+              },
+              "device": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "Optional device name or type, for example a simulator model. Omit for a host destination such as macOS or Linux."
+              },
+              "arch": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "description": "Optional architecture, for example arm64 or x86_64."
+              },
+              "os": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^(latest|[0-9]+(?:\\.[0-9]+){0,2}|(?:<=|>=|<|>|=)\\s*[0-9]+(?:\\.[0-9]+){0,2}(?:\\s+(?:<=|>=|<|>|=)\\s*[0-9]+(?:\\.[0-9]+){0,2})*)$",
+                "description": "Operating-system constraint. Use 'latest', one exact version such as '27.1', or one or more comparators such as '>=27.0 <28.0'. Do not mix a bare version with comparators. The adapter picks the newest installed runtime that matches, records the resolved version in doctor and evidence, and includes the resolved identity in the destination digest. When the installed runtime changes, the digest changes and cached verdicts for that destination must not replay."
+              }
+            }
+          }
+        },
+        "lanes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Optional matrix lanes. When present, a full verification runs each lane on each of its destinations, using the lane's tiers in the global verify.tiers order. A declaration without lanes expands to one implicit legacy lane: stage ids stay bare tier ids and no lane or destination suffix is added. Lane ids must be unique. When lanes are declared, verify.destinations must also be declared.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "tiers",
+              "destinations"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/slug",
+                "description": "Stable lane id, unique in this declaration. Matrix stage ids use it before the destination slash."
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 300,
+                "description": "Short human-readable explanation of what this lane verifies."
+              },
+              "tiers": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                },
+                "description": "Tier ids this lane runs. Every id must exist in verify.tiers; execution follows the global tier order, not the order here."
+              },
+              "destinations": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/slug"
+                },
+                "description": "Destination ids this lane runs on. Every id must exist in verify.destinations."
+              }
+            }
+          }
+        },
+        "non_deterministic_stages": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/stage_id"
+          },
+          "description": "Optional denylist of stages that are not deterministic on this project. A verdict containing one of these stages must not be cached or replayed. An entry may be a full matrix stage id such as 'unit:macos/mac' (matches that stage), a bare tier id such as 'unit' (matches every generated lane/destination stage for that tier), or a legacy bare stage id. Matching is a union: a stage matches when the entry equals its exact stage id or its tier id. Exact stage-id matching is not a precedence exception; both forms deny replay."
         }
-      }
+      },
+      "description": "The verification loop, its budgets, and the optional matrix of lanes and destinations.",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "lanes"
+            ]
+          },
+          "then": {
+            "required": [
+              "destinations"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "destinations"
+            ]
+          },
+          "then": {
+            "required": [
+              "lanes"
+            ]
+          }
+        }
+      ]
     }
   },
   "$defs": {
@@ -383,6 +516,16 @@
         "type": "string"
       },
       "minItems": 1
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Lowercase identifier used for lanes, destinations, tiers, and platforms."
+    },
+    "stage_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)?$",
+      "description": "A bare tier id for legacy verification, or '<tier>:<lane>/<destination>' for a matrix stage."
     }
   }
 }

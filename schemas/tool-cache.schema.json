@@ -1,59 +1,111 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:tool-cache:0.4.0",
+  "$id": "urn:taniko:schema:tool-cache:0.5.0",
   "title": "Tool Cache",
-  "description": "The observation cache. Keyed by tool + args digest; validated by content hashes of the inputs the tool observed. Invalidation is by content hash only, never by time: a file unchanged for a year is a valid hit, a file changed one second ago is a miss. A hit is served with zero model involvement and zero tool re-execution. Lives in the harness state dir (gitignored). Savings fields exist so efficiency is measured, not assumed.",
+  "description": "The observation cache. Entries are keyed by tool and argument digest and validated by content hashes of the inputs the tool observed. Invalidation uses content hash only, never time: a file unchanged for a year is still a hit, and a file changed one second ago is a miss. A hit is served without running the tool again or asking the model. The cache lives in the harness state directory, gitignored. Savings fields exist so efficiency is measured rather than assumed.",
   "type": "object",
-  "required": ["schema_version", "entries"],
+  "required": [
+    "schema_version",
+    "entries"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Version of this schema the record follows."
+    },
     "entries": {
       "type": "object",
-      "description": "Keys are '{tool}:{args_digest}' where args_digest = sha256 of the canonical JSON of the tool's arguments.",
+      "description": "Keys are '{tool}:{args_digest}', where args_digest is the sha256 of the canonical JSON of the tool's arguments.",
       "additionalProperties": {
         "type": "object",
-        "required": ["tool", "args_digest", "inputs", "created_at"],
+        "required": [
+          "tool",
+          "args_digest",
+          "inputs",
+          "created_at"
+        ],
         "additionalProperties": false,
         "properties": {
-          "tool": { "type": "string", "description": "Tool identifier, e.g. 'read_file', 'grep', 'list_dir'." },
-          "args_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "args_preview": { "type": "string", "maxLength": 300, "description": "Human-readable hint of the args (e.g. the file path) for debugging; the digest, not this, is authoritative." },
+          "tool": {
+            "type": "string",
+            "description": "Tool identifier, such as 'read_file', 'grep', or 'list_dir'."
+          },
+          "args_digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "sha256 of the canonical JSON of the tool's arguments."
+          },
+          "args_preview": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Human-readable hint for debugging, such as the file path. The digest is authoritative."
+          },
           "inputs": {
             "type": "object",
-            "description": "Map of observed input path -> sha256 of its content at cache time. A hit requires EVERY listed input to hash-match now. Tools observing non-file inputs record a synthetic key (e.g. 'env:PATH') with a hash of that value.",
-            "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "description": "Map of observed input path to sha256 of its content at cache time. A hit requires every listed input to hash-match now. Tools that observe non-file inputs can use a synthetic key such as 'env:PATH' with a hash of that value.",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
             "minProperties": 1
           },
           "output": {
             "type": "string",
-            "description": "Inline cached output. Use for small outputs; use output_ref for large ones so the cache index stays cheap to load."
+            "description": "Inline cached output for small results. Use output_ref for large results so the index stays cheap to load."
           },
           "output_ref": {
             "type": "string",
-            "description": "Path (relative to the state dir) of a blob file holding the cached output. Exactly one of output / output_ref should be present."
+            "description": "Path relative to the state directory of a blob holding the cached output. Use either output or output_ref, not both."
           },
           "token_estimate": {
             "type": "integer",
             "minimum": 0,
-            "description": "Estimated tokens of the output; each hit adds this to tokens_saved_total."
+            "description": "Estimated tokens in the output. Each hit adds this to tokens_saved_total."
           },
-          "created_at": { "type": "string", "format": "date-time" },
-          "last_hit_at": { "type": "string", "format": "date-time" },
-          "hits": { "type": "integer", "minimum": 0, "default": 0 },
-          "tokens_saved_total": { "type": "integer", "minimum": 0, "default": 0 }
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_hit_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hits": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "tokens_saved_total": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          }
         }
       }
     },
     "stats": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Rolled-up counters for the eval layer.",
+      "description": "Rolled-up counters for evaluation.",
       "properties": {
-        "lookups": { "type": "integer", "minimum": 0 },
-        "hits": { "type": "integer", "minimum": 0 },
-        "misses": { "type": "integer", "minimum": 0 },
-        "tokens_saved_total": { "type": "integer", "minimum": 0 }
+        "lookups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "misses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens_saved_total": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     }
   }

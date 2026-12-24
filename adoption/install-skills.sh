@@ -72,8 +72,38 @@ one_liner() { # skill name -> first clause of its frontmatter description
     printf '%s\n' "${d%% — *}"
 }
 
+validate_agents_index() { # path-to-AGENTS.md
+    f=$1
+    [ -f "$f" ] || return 0
+    # Fail closed on malformed markers (orphan, reversed, or duplicate) before
+    # writing anything. Both markers absent is valid: the block is appended.
+    if ! msg=$(awk -v start="$START" -v end="$END" '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line == start) { s++; if (!sline) sline = NR }
+            else if (line == end) { e++; if (!eline) eline = NR }
+            else if (index(line, start) || index(line, end)) { inline = NR }
+        }
+        END {
+            if (inline) { print "marker is not on its own exact line at line " inline; exit 1 }
+            if (s == 0 && e == 0) exit 0
+            if (s == 1 && e == 1 && sline < eline) exit 0
+            if (s == 0) { print "orphan end marker (no begin marker)"; exit 1 }
+            if (e == 0) { print "orphan begin marker (no end marker)"; exit 1 }
+            if (s > 1 || e > 1) { print "duplicate marker"; exit 1 }
+            print "reversed markers (end appears before begin)"; exit 1
+        }
+    ' "$f"); then
+        echo "error: malformed skill-index markers in '$f': ${msg:-invalid marker state}" >&2
+        echo "error: refusing to modify '$f'; repair the markers (orphan, reversed, duplicate, or inline)" >&2
+        exit 2
+    fi
+}
+
 update_agents_index() { # path-to-AGENTS.md, repo-relative skills dir
     f=$1 rel=$2
+    validate_agents_index "$f"
     block="$START
 ## Tāniko skills
 Read the matching skill before the activity it names. Installed by Tāniko's
@@ -87,9 +117,13 @@ install-skills.sh — do not edit between these markers; re-run it to refresh.
     tmp="$f.taniko-tmp"
     if [ -f "$f" ]; then
         awk -v start="$START" -v end="$END" '
-            index($0, start) { skip = 1; next }
-            index($0, end)   { skip = 0; next }
-            !skip { lines[++n] = $0 }
+            {
+                line = $0
+                sub(/\r$/, "", line)
+                if (line == start) { skip = 1; next }
+                if (line == end)   { skip = 0; next }
+                if (!skip) lines[++n] = $0
+            }
             END { while (n > 0 && lines[n] == "") n--
                   for (i = 1; i <= n; i++) print lines[i] }
         ' "$f" > "$tmp"
@@ -113,6 +147,7 @@ install_copilot() {
     for s in $SKILLS; do copy_to "$SRC/$s/SKILL.md" "$TARGET/.github/skills/$s/SKILL.md"; done
 }
 install_agentsmd() { # codex and opencode share this convention
+    validate_agents_index "$TARGET/AGENTS.md"
     for s in $SKILLS; do copy_to "$SRC/$s/SKILL.md" "$TARGET/.agents/skills/$s.md"; done
     update_agents_index "$TARGET/AGENTS.md" ".agents/skills"
 }

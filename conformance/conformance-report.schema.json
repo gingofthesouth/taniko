@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:conformance-report:0.1.0",
+  "$id": "urn:taniko:schema:conformance-report:0.2.0",
   "title": "Conformance Report",
   "description": "Output of the conformance suite's --json mode. Tooling-owned: versioned with the suite, not with the layer schema set.",
   "type": "object",
@@ -31,7 +31,7 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
-          "layer": { "enum": ["harness", "loop", "state", "instruction"] },
+          "layer": { "enum": ["harness", "loop", "graph", "state", "instruction"] },
           "tier": { "enum": ["static", "behavioral", "destructive"] },
           "contract_ref": { "type": "string", "maxLength": 200 },
           "status": { "enum": ["pass", "fail", "warn", "skip"] },

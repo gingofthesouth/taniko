@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.4.0",
+  "schema_version": "0.5.0",
   "project": {
     "name": "acme-ios-app",
     "description": "iOS app using the three-layer agent architecture"
@@ -178,7 +178,72 @@
         "build",
         "targeted"
       ]
-    }
+    },
+    "destinations": [
+      {
+        "id": "iphone",
+        "platform": "ios",
+        "device": "iPhone 17",
+        "arch": "arm64",
+        "os": ">=27.0 <28.0"
+      },
+      {
+        "id": "ipad",
+        "platform": "ios",
+        "device": "iPad Pro",
+        "arch": "arm64",
+        "os": ">=27.0 <28.0"
+      },
+      {
+        "id": "mac",
+        "platform": "macos",
+        "arch": "arm64",
+        "os": ">=26.0 <27.0"
+      }
+    ],
+    "lanes": [
+      {
+        "id": "ios",
+        "description": "iOS app, unit and UI tests on phone and tablet simulators",
+        "tiers": [
+          "lint",
+          "build",
+          "targeted",
+          "unit",
+          "ui"
+        ],
+        "destinations": [
+          "iphone",
+          "ipad"
+        ]
+      },
+      {
+        "id": "macos",
+        "description": "macOS app unit tests",
+        "tiers": [
+          "lint",
+          "build",
+          "targeted",
+          "unit"
+        ],
+        "destinations": [
+          "mac"
+        ]
+      },
+      {
+        "id": "macos-ui",
+        "description": "macOS UI journey tests",
+        "tiers": [
+          "ui"
+        ],
+        "destinations": [
+          "mac"
+        ]
+      }
+    ],
+    "non_deterministic_stages": [
+      "ui:ios/ipad"
+    ]
   },
   "commands": {
     "doctor": [

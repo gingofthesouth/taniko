@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:verify-result:0.4.0",
+  "$id": "urn:taniko:schema:verify-result:0.5.0",
   "title": "Verify Result",
-  "description": "The evidence envelope, scoped to one verify PIPELINE RUN (changed in 0.2.0; was per-tier). One record summarizes all stages run under a profile and carries the overall verdict \u2014 this is the unit progress items cite (evidence_ref) and routing records cite (verify_ref). Verdict enum is exactly pass|fail|error; model confidence is deliberately not a member. A record may be a cached replay: an unchanged working tree deterministically yields the same verdict, so replaying it is legitimate evidence \u2014 legitimacy that rests entirely on the determinism requirement (flaky stages poison replay validity). Feedback fields are hard-bounded because they are re-injected into model context on retry.",
+  "description": "The evidence envelope for one verification pipeline run. One record summarizes every stage run under a profile and carries the overall verdict. Progress items cite it as evidence_ref and routing records cite it as verify_ref. The verdict is exactly pass, fail, or error; model confidence is not a member. A record may be a cached replay: an unchanged tree deterministically produces the same verdict, so replaying it is valid evidence. That legitimacy depends on determinism; a flaky stage poisons replay. Feedback fields are tightly bounded because they are returned to the model on retry. Matrix runs add lane and destination identity, resolved destination evidence, and selection identity. Every one of those identities belongs in the verdict-cache key so a restricted run cannot replay as a full-matrix pass and a point-release change invalidates stale verdicts.",
   "type": "object",
   "required": [
     "schema_version",
@@ -23,19 +23,21 @@
     },
     "id": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "description": "Stable identifier for this verification document."
     },
     "run_id": {
-      "type": "string"
+      "type": "string",
+      "description": "Graph run that requested this verification, when there is one."
     },
     "node_id": {
       "type": "string",
-      "description": "Graph node that requested verification, when under a graph."
+      "description": "Graph node that requested this verification, when there is one."
     },
     "target": {
       "type": "string",
       "maxLength": 300,
-      "description": "What was verified: a task id, module, or 'working tree'."
+      "description": "Free-form description of what was verified, such as a task id, module, or working tree."
     },
     "verdict": {
       "enum": [
@@ -43,16 +45,16 @@
         "fail",
         "error"
       ],
-      "description": "pass: every executed stage passed. fail: a stage failed deterministically on the code. error: the pipeline itself broke (tool missing, no result bundle, precondition failure) \u2014 an error is a harness/loop bug to fix and never counts as pass."
+      "description": "pass means every executed stage passed. fail means a stage failed deterministically on the code. error means the pipeline itself broke (missing tool, no result bundle, precondition failure); an error is a harness or loop problem and never counts as a pass."
     },
     "profile": {
       "type": "string",
-      "description": "Which declared profile ran. 'full' is reserved and means all tiers. Only a full-profile pass satisfies a progress item's evidence_ref for status=done; a quick pass is real but partial evidence and must never masquerade as full (cache keys include the profile for exactly this reason)."
+      "description": "The declared profile that ran. 'full' is reserved and means every declared tier in order. Only a full-profile pass satisfies a progress item's evidence_ref for status=done; a quick pass is real but partial evidence and must never look like a full pass. Verdict-cache keys include the profile and any selection identity."
     },
     "stages": {
       "type": "array",
       "minItems": 1,
-      "description": "Every stage the pipeline executed (or deliberately skipped), in execution order. Fail-fast means the array ends at the first failure.",
+      "description": "Every stage the pipeline ran or deliberately skipped, in execution order. Fail-fast means the array ends at the first failure.",
       "items": {
         "type": "object",
         "required": [
@@ -64,7 +66,9 @@
         "additionalProperties": false,
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "description": "Stage identifier. Legacy stage ids are preserved as written. Matrix stages use '<tier>:<lane>/<destination>', for example 'unit:ios/iphone'. A stage id matching that matrix grammar must carry matching structured lane and destination fields."
           },
           "cost_class": {
             "enum": [
@@ -74,7 +78,8 @@
               "integration",
               "ui",
               "expensive"
-            ]
+            ],
+            "description": "Coarse cost label inherited from the tier."
           },
           "verdict": {
             "enum": [
@@ -83,7 +88,7 @@
               "error",
               "skipped"
             ],
-            "description": "skipped is legal only for tiers declared skippable (e.g. a targeted-test tier with no mapped targets) and counts as pass for ordering purposes."
+            "description": "skipped is legal only for a tier declared skippable and counts as a pass for ordering. fail and error keep their pipeline meanings."
           },
           "duration_ms": {
             "type": "integer",
@@ -92,7 +97,7 @@
           "detail": {
             "type": "string",
             "maxLength": 200,
-            "description": "Compact qualifier, e.g. '0 violations', '213/214'."
+            "description": "Short qualifier such as '0 violations' or '213/214'."
           },
           "counts": {
             "type": "object",
@@ -114,7 +119,8 @@
                 "type": "integer",
                 "minimum": 0
               }
-            }
+            },
+            "description": "Executed-test counts when this stage runs tests. Counts are evidence; an empty or unexecuted test run is not a pass."
           },
           "flaky_passed": {
             "type": "array",
@@ -123,25 +129,76 @@
               "type": "string",
               "maxLength": 200
             },
-            "description": "Test identifiers that failed, were rerun under the tier's declared flaky_reruns policy, and passed. Disclosure here is mandatory whenever a retry rescued the verdict \u2014 a flaky pass is reported, never hidden. Undeclared retries and undisclosed flaky passes are contract violations."
+            "description": "Tests that failed, were rerun under the tier's declared flaky_reruns policy, and then passed. Disclosure is mandatory whenever a retry rescued the verdict. Undeclared retries and hidden flaky passes violate the contract, and a flaky-rescued verdict must not be cached or replayed."
           },
           "selection": {
             "enum": [
               "all",
               "targeted"
             ],
-            "description": "Optional. Whether this stage ran its full applicable set or an adapter-selected subset (e.g. changed-file-mapped test classes). cost_class stays a pure cost label; selection carries the role distinction the 'targeted tier' strain finding asked for. Added in 0.4.0."
+            "description": "Whether the stage ran its full applicable set or an adapter-selected subset, for example changed-file-mapped tests. cost_class stays a pure cost label; selection records the role distinction."
+          },
+          "lane": {
+            "$ref": "#/$defs/slug",
+            "description": "Matrix lane id for this stage. Present whenever the stage id carries a matrix suffix."
+          },
+          "destination": {
+            "$ref": "#/$defs/slug",
+            "description": "Destination id for this stage. Present whenever the stage id carries a matrix suffix."
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "lane",
+                "destination"
+              ]
+            }
+          },
+          {
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "lane"
+                  ]
+                },
+                {
+                  "required": [
+                    "destination"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "properties": {
+                "id": {
+                  "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "failed_stage": {
       "type": "string",
-      "description": "Stage id whose failure produced the fail verdict. Required when verdict=fail."
+      "description": "Stage id whose failure produced the fail verdict. Required when verdict is fail, and it must match a stage id in this record."
     },
     "feedback": {
       "type": "object",
-      "description": "The failing stage's distilled feedback, designed for model re-injection: bounded, specific, tail-of-traceback not head.",
+      "description": "The failing stage's distilled feedback for the model: bounded, specific, and the tail of the traceback rather than its head.",
       "required": [
         "summary"
       ],
@@ -149,11 +206,13 @@
       "properties": {
         "summary": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 500,
+          "description": "One or two sentences naming the failed assertion or check."
         },
         "details": {
           "type": "string",
-          "maxLength": 4000
+          "maxLength": 4000,
+          "description": "Bounded failure details. Keep the useful end of a traceback, not the noisy start."
         },
         "locations": {
           "type": "array",
@@ -182,7 +241,8 @@
                 "maxLength": 300
               }
             }
-          }
+          },
+          "description": "Specific files and lines to inspect first, at most twenty."
         },
         "raw_refs": {
           "type": "array",
@@ -190,7 +250,7 @@
           "items": {
             "type": "string"
           },
-          "description": "State-dir-relative paths to full logs / result bundles for the rare case the summary isn't enough. Paths only \u2014 never inline raw log content here."
+          "description": "State-dir-relative paths to full logs, result bundles, or transcripts for the rare case when the summary is not enough. Paths only; never inline raw log content. Cited evidence must be copied into the run-owned evidence directory before worktree or runner cleanup, so clean operations never leave dangling paths."
         }
       }
     },
@@ -200,7 +260,7 @@
       "required": [
         "replayed"
       ],
-      "description": "Verdict-cache provenance. Structurally this is the observation-cache pattern applied to verify itself: tool = verify+profile, single synthetic input = the working-tree content hash.",
+      "description": "Verdict-cache provenance. The cache key is built from the working-tree content hash, the profile, the selection identity when present, the resolved destination identity when present, and the machine attestation from doctor. Replay is valid only when all of those inputs match.",
       "properties": {
         "replayed": {
           "type": "boolean",
@@ -215,6 +275,21 @@
           "type": "string",
           "format": "date-time",
           "description": "When the underlying fresh run happened. For replays, started_at is the replay time and this is the original."
+        },
+        "selection_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "sha256 of canonical JSON for the selection object with lanes and destinations sorted ascending. Required when selection is present and part of the verdict-cache key."
+        },
+        "destination_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "sha256 of canonical JSON for resolved_destinations sorted by id, including id, platform, os, optional device/arch when present, and identity_digest. Required when resolved_destinations is present and part of the verdict-cache key."
+        },
+        "machine_attestation_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Digest copied from doctor-report.machine_attestation.digest when doctor ran for this session. Required on matrix results and replays of v0.5 or newer documents. Include it in the verdict-cache key; a point-release change in a resolved destination changes the digest."
         }
       }
     },
@@ -237,21 +312,23 @@
         "exhausted": {
           "type": "boolean",
           "default": false,
-          "description": "True when this failure consumed the last budgeted attempt. Exhaustion MUST surface as explicit failure with accumulated evidence \u2014 never silence or a softened success claim."
+          "description": "True when this failure consumed the last budgeted attempt. Exhaustion MUST surface as explicit failure with accumulated evidence — never silence or a softened success claim."
         }
-      }
+      },
+      "description": "Attempt bookkeeping for the verification loop."
     },
     "started_at": {
       "type": "string",
       "format": "date-time",
-      "description": "Actual wall-clock start of this verification. Placeholder or fabricated timestamps are a contract violation even though format validation cannot catch them; the routing-log grammar lint enforces plausibility (a cited document's started_at must fall within the citing run's window)."
+      "description": "Wall-clock start of this verification. Placeholder or fabricated timestamps violate the contract even though format validation cannot catch them. The routing-log grammar lint check plausibility: a cited document's started_at must fall inside the citing run's time window."
     },
     "duration_ms": {
       "type": "integer",
       "minimum": 0
     },
     "exit_code": {
-      "type": "integer"
+      "type": "integer",
+      "description": "Process exit code for the verification invocation: 0 pass, 1 fail, 2 error."
     },
     "budget": {
       "type": "object",
@@ -273,7 +350,8 @@
           "type": "integer",
           "minimum": 0
         }
-      }
+      },
+      "description": "Attempt, cost, and wall-clock budget actually consumed."
     },
     "mode": {
       "enum": [
@@ -282,15 +360,53 @@
         "stub"
       ],
       "default": "real",
-      "description": "Attestation mode. real: a genuine verification of the target. demo/stub: produced by a test or demo seam and MUST self-identify as such \u2014 a non-real document never satisfies done-evidence, regardless of verdict or profile. Added in 0.4.0 after a demo stub emitted profile='full' with fabricated timestamps and validated cleanly: evidence must attest to its own completeness and provenance."
+      "description": "Attestation mode. real means genuine verification. demo and stub came from a test or demo seam and must identify themselves; a non-real document never satisfies done-evidence, regardless of verdict or profile."
     },
     "profile_tiers": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
       },
       "minItems": 1,
-      "description": "Tier ids this profile comprises, self-declared. Lets a consumer check the stages array against the claimed profile without access to the harness declaration, and lets conformance cross-check both against the declaration. Strongly recommended for all documents; a 'full' document whose stages omit a listed tier (other than legal skips) is dishonest. Added in 0.4.0 (the profile-linkage gap, weaponized)."
+      "description": "Declared tier ids this profile contains, self-reported in declaration order. These are base tier ids, not generated matrix stage ids. Consumers cross-check both the stages array and profile_tiers against the harness declaration. A full-profile document that omits a listed tier other than a legal skip is dishonest."
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lanes",
+        "destinations"
+      ],
+      "description": "Present when a run was scoped to a subset of the declared matrix. A result without selection covers the full declared matrix. Selection names the effective lanes and destinations for this run and is part of evidence identity and the verdict-cache key. A result with selection is filtered evidence and must never be cited as a full-matrix pass.",
+      "properties": {
+        "lanes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/slug"
+          },
+          "description": "Effective lane ids selected for this run."
+        },
+        "destinations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/slug"
+          },
+          "description": "Effective destination ids selected for this run."
+        }
+      }
+    },
+    "resolved_destinations": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Resolved destination identities used by this verification run. Required for matrix runs with declared destinations; legacy runs may omit it.",
+      "items": {
+        "$ref": "#/$defs/resolved_destination"
+      }
     }
   },
   "allOf": [
@@ -308,6 +424,189 @@
           "feedback"
         ]
       }
+    },
+    {
+      "if": {
+        "required": [
+          "selection"
+        ]
+      },
+      "then": {
+        "required": [
+          "cache"
+        ],
+        "properties": {
+          "cache": {
+            "required": [
+              "selection_digest",
+              "machine_attestation_digest"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "resolved_destinations"
+        ]
+      },
+      "then": {
+        "required": [
+          "cache"
+        ],
+        "properties": {
+          "cache": {
+            "required": [
+              "destination_digest",
+              "machine_attestation_digest"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "not": {
+              "enum": [
+                "0.1.0",
+                "0.2.0",
+                "0.3.0",
+                "0.4.0"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile_tiers"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version",
+          "cache"
+        ],
+        "properties": {
+          "schema_version": {
+            "not": {
+              "enum": [
+                "0.1.0",
+                "0.2.0",
+                "0.3.0",
+                "0.4.0"
+              ]
+            }
+          },
+          "cache": {
+            "required": [
+              "replayed"
+            ],
+            "properties": {
+              "replayed": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "cache": {
+            "required": [
+              "machine_attestation_digest"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "cache"
+        ],
+        "properties": {
+          "cache": {
+            "required": [
+              "replayed"
+            ],
+            "properties": {
+              "replayed": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "stages": {
+            "items": {
+              "properties": {
+                "flaky_passed": {
+                  "maxItems": 0
+                }
+              }
+            }
+          }
+        }
+      }
     }
-  ]
+  ],
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Lowercase identifier used for lanes and destinations."
+    },
+    "resolved_destination": {
+      "type": "object",
+      "required": [
+        "id",
+        "platform",
+        "os",
+        "identity_digest"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug",
+          "description": "Declared destination id."
+        },
+        "platform": {
+          "$ref": "#/$defs/slug",
+          "description": "Platform token reported by the adapter."
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Resolved runtime version, not the declared constraint."
+        },
+        "device": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Resolved device name or type when used."
+        },
+        "arch": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Resolved architecture when used."
+        },
+        "identity_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "sha256 over the canonical resolved identity, including id, platform, device when present, arch when present, and the resolved OS version."
+        }
+      }
+    }
+  }
 }

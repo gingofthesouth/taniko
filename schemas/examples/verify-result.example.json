@@ -1,27 +1,31 @@
 {
-  "schema_version": "0.4.0",
+  "schema_version": "0.5.0",
   "id": "vr_00914",
   "run_id": "run_0042",
   "node_id": "code_writer_auth",
-  "target": "T-118 / KeychainStore migration",
+  "target": "T-118 / KeychainStore migration (ios / iphone)",
   "verdict": "fail",
   "profile": "full",
   "stages": [
     {
-      "id": "lint",
+      "id": "lint:ios/iphone",
       "cost_class": "static",
       "verdict": "pass",
       "duration_ms": 1100,
-      "detail": "0 violations"
+      "detail": "0 violations",
+      "lane": "ios",
+      "destination": "iphone"
     },
     {
-      "id": "build",
+      "id": "build:ios/iphone",
       "cost_class": "build",
       "verdict": "pass",
-      "duration_ms": 8400
+      "duration_ms": 8400,
+      "lane": "ios",
+      "destination": "iphone"
     },
     {
-      "id": "targeted",
+      "id": "targeted:ios/iphone",
       "cost_class": "unit",
       "verdict": "pass",
       "duration_ms": 9200,
@@ -32,10 +36,12 @@
         "failed": 0,
         "skipped": 0
       },
-      "selection": "targeted"
+      "selection": "targeted",
+      "lane": "ios",
+      "destination": "iphone"
     },
     {
-      "id": "unit",
+      "id": "unit:ios/iphone",
       "cost_class": "unit",
       "verdict": "fail",
       "duration_ms": 61200,
@@ -48,10 +54,12 @@
       },
       "flaky_passed": [
         "AppTests/SyncQueueTests/testDrainUnderLoad"
-      ]
+      ],
+      "lane": "ios",
+      "destination": "iphone"
     }
   ],
-  "failed_stage": "unit",
+  "failed_stage": "unit:ios/iphone",
   "feedback": {
     "summary": "1 of 214 tests failed: testMigrationPreservesRefreshToken asserts the refresh token survives migration, but migrate() only copies the access token.",
     "details": "XCTAssertEqual failed: (\"nil\") is not equal to (\"Optional(\\\"rt_9f2\\\")\")\nAuthMigrationTests.swift:47\nmigrate() at TokenMigrator.swift:31 copies accessToken but never reads legacy key 'refresh_token'.",
@@ -74,7 +82,10 @@
   },
   "cache": {
     "replayed": false,
-    "tree_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "tree_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "selection_digest": "ab353817102d324338b93b2c041cb8aed2136f791c4fa72be3d28ba5e85d787f",
+    "destination_digest": "a52505c0b7757c7b44078a6b9c8fe5b70565d1d4b35d3f2c26a97182a2469b8c",
+    "machine_attestation_digest": "5787c02a5a13029bf5f1a46482a8019e63e39f6981ea10c33eaeeff234ec4e82"
   },
   "attempt": {
     "number": 2,
@@ -93,6 +104,25 @@
     "lint",
     "build",
     "targeted",
-    "unit"
+    "unit",
+    "ui"
+  ],
+  "selection": {
+    "lanes": [
+      "ios"
+    ],
+    "destinations": [
+      "iphone"
+    ]
+  },
+  "resolved_destinations": [
+    {
+      "id": "iphone",
+      "platform": "ios",
+      "device": "iPhone 17",
+      "arch": "arm64",
+      "os": "27.1",
+      "identity_digest": "fae92b40fd84bbbe48650374ffb5721faa87aadff5f36b102076e3e317dae7de"
+    }
   ]
 }

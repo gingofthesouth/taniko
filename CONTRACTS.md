@@ -36,8 +36,11 @@ A conforming harness MUST provide each of the following.
   - *health checking* — confirming the environment is usable right now: required resources discoverable, working paths writable, disk sufficient, auxiliary tools responding.
 - Exit codes with meaning: `0` on healthy match (advisory warnings permitted); non-zero with a specific diff on drift or failed health.
 - Both duties backed by the committed declaration. A doctor without one can attest health but cannot attest drift; conformance requires both.
+- Platform-aware checks. Health checks that belong to a platform run only when the declaration configures a destination on that platform. A declaration without destinations keeps the legacy checks. Each configured destination is resolved and attested separately, and its resolved identity belongs in the machine attestation digest.
 
 Drift and failed health are halting conditions, not warnings. The correct response is a harness-update or environment-repair task — never "proceed and hope". This mechanism is what keeps the harness current as the environment evolves.
+
+Declaration sections follow the layer boundary. Toolchain, sandbox, verify, and commands are required. Adapter-specific sections such as lint, graph, sources, or workspace are optional, so a consumer adopting only the Harness and Loop layers does not need placeholder graph or lint declarations.
 
 #### Sandbox boundary
 
@@ -126,7 +129,8 @@ Flaky tests are a contract violation, to be fixed or quarantined — a nondeterm
 - Verdicts cached and replayed, keyed by working-tree *content*, never timestamps.
 - Replay permitted on an unchanged tree as legitimate evidence — typically turning a minute-scale verify into a sub-second one.
 - Cache keys MUST include the verification profile, so a partial-tier pass can never replay as a full one.
-- Both pass and fail verdicts are cacheable.
+- Cache keys MUST include lane and destination selection when present, the resolved destination digest, and the machine attestation digest that covers resolved destination identity. Digest inputs and canonical serialization are defined in [schemas/SCHEMAS.md](schemas/SCHEMAS.md#canonical-serialization-and-digests). A filtered run must not replay a full-matrix verdict, and a resolved point-release change must invalidate cached verdicts.
+- Both pass and fail verdicts are cacheable. Verdicts containing a stage declared non-deterministic, and verdicts rescued by a declared flaky rerun, are never cached or replayed.
 
 Replay legitimacy rests entirely on determinism (every flaky test poisons cache validity). In practice this is the highest-value caching mechanism in the architecture: the expensive redundant observation in a build-and-test workflow is the verify run itself.
 
@@ -137,7 +141,25 @@ Replay legitimacy rests entirely on determinism (every flaky test poisons cache 
 - Verification offered in ordered tiers from cheapest to most expensive — typically static checks (lint, typecheck, build), then unit tests, then integration/UI tests.
 - Tiers run in order, failing fast: there is no reason to spend a nine-minute UI test run on code that does not compile.
 
-Tier names and commands are project-specific — an iOS project's tiers might be `xcodebuild build`, `xcodebuild test` on a unit scheme, then a UI test scheme. The ordering property is contractual.
+Tier names and commands are project-specific — an iOS project's tiers might be `xcodebuild build`, `xcodebuild test` on a unit scheme, then a UI test scheme. The ordering property is contractual. UI tests are a first-class tier with the `ui` cost class, never an exclusion. A full profile includes every declared tier; a quick profile may omit UI stages but must carry its own profile name and never masquerade as full. An adapter may map test plans to test targets; that mapping is adapter configuration, not schema surface.
+
+#### Verification matrix and selection
+
+**What it requires.**
+
+- A declaration MAY define a verification matrix: lanes, which are independent verification targets or configurations, and destinations, which are the runtimes where a lane runs. Each has a stable id. Lanes and destinations are declared together; a declaration with no lanes is a legacy declaration and declares no destinations. Its stage ids stay bare tier ids.
+- A lane declares the tiers it runs and the destinations it runs on. Every declared destination is referenced by at least one lane. A full verification runs every declared lane on every one of its destinations, in global tier order.
+- A named profile selects tiers only. Lane and destination selection is an orthogonal run filter. Selection and resolved destination identity are part of evidence identity and the verdict-cache key, so a filtered run can never present itself as a full-matrix pass.
+- Matrix stage ids use `<tier>:<lane>/<destination>`; legacy stage ids remain unchanged, including non-slug legacy ids. Evidence carries structured lane and destination fields for matrix stages, and they must match the id segments. A declared non-deterministic stage is a denylist entry: it matches when equal to the exact stage id or to the stage's tier id. Both forms deny replay; there is no precedence exception.
+- A destination declares a platform and an OS constraint: `latest`, an exact version, or a range such as `>=27.0 <28.0`. The adapter selects the newest installed runtime that matches, records the resolved runtime in doctor and evidence, and includes the resolved identity in the destination digest. When a point release changes the resolved runtime, the digest changes and cached verdicts for that destination do not replay.
+- Adapters own platform discovery and test-plan mapping. The contracts require the identities and evidence; they do not prescribe how a platform resolves a runtime.
+
+#### Evidence durability
+
+**What it requires.**
+
+- Evidence survives the lifetime of the process that produced it. Cited verify-results, result bundles, logs, progress records, and runner transcripts are copied into a run-owned evidence directory before worktree or runner cleanup. A path cited by a result must still resolve after cleanup.
+- Runner transcripts are recorded in the evidence directory, not reconstructed from console history. Routing details and scope paths that name files use repository-relative paths; the grammar lint enforces that rule for scope paths.
 
 #### Compact, bounded feedback
 
@@ -167,7 +189,8 @@ Feedback quality directly determines retry efficiency: a loop fed a 40k-token ra
 - Every verification document declares its own mode: real, demo, or stub.
 - It declares the tier set its profile comprises.
 - A non-real document never satisfies completion evidence, regardless of verdict.
-- Tooling can detect a document claiming a full profile while running a subset — this is a violation.
+- Tooling can detect a document claiming a full profile while running a subset — this is a violation. Matrix results record the selection and resolved destinations they actually used, and their profile tiers are cross-checked against the declaration.
+- Each matrix stage names the lane and destination that produced it; failure evidence names the failing stage id, not only a free-form target.
 
 Evidence that cannot attest to its own completeness will eventually be mistaken — or passed off — for more than it is.
 
@@ -272,6 +295,7 @@ A verified tree is not evidence that work was performed: an unchanged tree legit
 **What it requires.**
 
 - Every routing decision logged with its inputs, so any run can be replayed and any misroute diagnosed as a graph bug rather than a mystery.
+- Log paths are repository-relative, evidence paths remain valid after cleanup, and failure kinds use the canonical schema values. `progress_invalid` distinguishes a malformed progress record or missing required evidence from `progress_missing`, where no progress record exists.
 
 ### Invariants
 
@@ -308,7 +332,9 @@ A project implements this architecture when all of the following hold:
 - Session state is persisted, gitignored, and checkpointed.
 - The observation cache is active and measured.
 - `verify` exists with ordered tiers, deterministic exits, bounded feedback, and budget caps.
+- Multi-target verification declares lanes and destinations; selection and resolved destination identity are visible in evidence and cache keys.
+- Evidence survives runner and worktree cleanup.
 - Fan-out scopes are independent, with declared joins.
 - Every cycle is bounded, with an escalation edge.
 - An independent adversarial gate precedes commit.
-- Routing decisions are logged for replay.
+- Routing decisions are logged for replay with repository-relative paths.

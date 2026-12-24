@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:routing-record:0.4.0",
+  "$id": "urn:taniko:schema:routing-record:0.5.0",
   "title": "Routing Record",
-  "description": "One line of the graph execution log (JSONL, append-only, one record per event). The replayability contract: every routing decision is logged with enough context that a run can be reconstructed and a misroute diagnosed as a graph bug rather than a mystery. This log is also the raw input to the eval layer (latency, fan-out width, retry counts, escalation frequency all derive from it).",
+  "description": "One line of the graph execution log: JSONL, append-only, one record per event. The log makes every routing decision replayable: a run can be reconstructed from it, and a misroute can be diagnosed as a graph bug instead of a mystery. It is also the raw input for evaluation, where latency, fan-out width, retry counts, and escalation frequency all come from these records. Paths in scope and detail are repository-relative so the log stays readable across machines.",
   "type": "object",
   "required": [
     "schema_version",
@@ -16,20 +16,23 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Version of this schema the record follows."
     },
     "run_id": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "description": "Identifier of the graph run this record belongs to."
     },
     "seq": {
       "type": "integer",
       "minimum": 0,
-      "description": "Monotonic per-run sequence number assigned by the single log writer; total order of events even when wall clocks collide."
+      "description": "Monotonic per-run sequence number assigned by the single log writer. It gives a total order even when wall clocks collide."
     },
     "at": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "description": "Event time in ISO 8601 format. Times must not move backwards as seq increases."
     },
     "node": {
       "type": "object",
@@ -40,7 +43,8 @@
       "additionalProperties": false,
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "Stable node id within the run."
         },
         "type": {
           "enum": [
@@ -51,14 +55,14 @@
             "join",
             "human"
           ],
-          "description": "code nodes exist because deterministic work (parsing, dedup, filtering) never runs through the model. gate nodes include verify gates and the adversarial verifier. human nodes are approval/escalation points."
+          "description": "Execution kind: model, code, gate, fanout, join, or human. Deterministic work such as parsing or filtering belongs in code nodes, not model nodes. Gate nodes include verify gates and the adversarial verifier. Human nodes are approval or escalation points."
         },
         "role": {
           "enum": [
             "producer",
             "gate"
           ],
-          "description": "Optional functional role, orthogonal to type. type is the execution kind (a verifier is type=model: prompted, budgeted, retried on infra failure); role marks its function (gate: its success/failure opens/blocks the run). Added in 0.4.0 so consumers can distinguish model producers from model gates without parsing reason text."
+          "description": "Optional functional role, separate from execution kind. A verifier is type model with role gate; a producer that calls a model is type model with role producer. Added so consumers do not parse reason text."
         }
       }
     },
@@ -74,7 +78,7 @@
         "rollback",
         "fail"
       ],
-      "description": "enter/exit bracket node execution. spawn records each child at a fan-out; join records the sync gate resolving. retry/escalate/rollback/fail are the bounded-cycle events."
+      "description": "enter and exit bracket node execution. spawn records each child created by a fan-out; join records the sync gate resolving. route records an edge decision. retry, escalate, rollback, and fail record bounded-cycle and failure handling."
     },
     "parent_node_id": {
       "type": "string",
@@ -82,7 +86,7 @@
     },
     "decision": {
       "type": "object",
-      "description": "Required for event=route: which edge and why.",
+      "description": "Required on route: which edge was taken and why. Alternatives make a wrong route diagnosable.",
       "required": [
         "edge_taken",
         "reason"
@@ -90,46 +94,52 @@
       "additionalProperties": false,
       "properties": {
         "edge_taken": {
-          "type": "string"
+          "type": "string",
+          "description": "Id of the edge or route taken."
         },
         "reason": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 500,
+          "description": "Why this edge was chosen, at most 500 characters."
         },
         "alternatives": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Edges that were available but not taken; what makes a misroute diagnosable."
+          "description": "Edges that were available but not taken."
         }
       }
     },
     "scope": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Declared on enter for model nodes. Write sets define fan-out independence: siblings spawned by the same fanout must have disjoint writes (conformance-checkable from this log). Read overlap is fine \u2014 shared reads are what the harness cache is for.",
+      "description": "Declared on enter for model nodes. Write sets define fan-out independence: siblings spawned by the same fanout must have disjoint writes, and the grammar lint checks this from the log. Read overlap is allowed because the harness cache handles shared reads. Paths should be repository-relative; new logs are checked by grammar rule G10, while legacy logs remain schema-valid.",
       "properties": {
         "reads": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
-          "uniqueItems": true
+          "uniqueItems": true,
+          "description": "Repository-relative file paths or globs. Files or paths the node may read."
         },
         "writes": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
-          "uniqueItems": true
+          "uniqueItems": true,
+          "description": "Repository-relative file paths or globs. Paths the node may write. Siblings under one fan-out must not overlap."
         }
       }
     },
     "attempt": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Required for event=retry. Semantics (defined in 0.4.0; previously ambiguous): number is the retry being issued, 1-based \u2014 the first retry after the initial attempt is number=1, and retry records run 1..max-1. Total attempts consumed at exhaustion equals max, and the escalation record/report counts that total. Every cycle carries a limit; a retry record without max is a conformance failure.",
+      "description": "Required on retry. Semantics: number is the retry being issued and is 1-based, so the first retry after the initial attempt is 1 and retry numbers run 1..max-1. Total attempts consumed at exhaustion equal max, and the escalation record counts that total. Every cycle carries a limit; a retry without max is a conformance failure.",
       "required": [
         "number",
         "max"
@@ -137,18 +147,20 @@
       "properties": {
         "number": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Retry number being issued, 1-based."
         },
         "max": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Maximum attempts allowed for this cycle, including the initial attempt."
         }
       }
     },
     "inputs_digest": {
       "type": "string",
       "pattern": "^[a-f0-9]{64}$",
-      "description": "sha256 over the canonical serialization of the node's input artifacts; makes replay comparisons cheap (same digest in, different route out = graph nondeterminism to investigate)."
+      "description": "sha256 over the canonical serialization of the node's input artifacts. Replay comparison is cheap: same digest in with a different route out means graph nondeterminism to investigate."
     },
     "checkpoint": {
       "type": "object",
@@ -160,23 +172,24 @@
       "description": "Present on enter (the state a rollback restores to) and on rollback (the state restored).",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "Checkpoint identifier."
         },
         "git_ref": {
           "type": "string",
           "pattern": "^[0-9a-f]{7,40}$",
-          "description": "Resolved commit SHA (7-40 hex). Symbolic refs (HEAD, branch names) are forbidden: a checkpoint must be an immutable restore point, and a moving pointer makes rollback and replay meaningless. (0.4.0: pattern added after a real implementation emitted 'HEAD' and the unconstrained string permitted it.)"
+          "description": "Resolved commit SHA (7 to 40 hex characters). Symbolic refs such as HEAD or branch names are forbidden because a checkpoint must stay an immutable restore point."
         }
       }
     },
     "verify_ref": {
       "type": "string",
-      "description": "Id of the verify-result that justified this event (e.g. the fail that triggered a retry, the pass that opened a gate)."
+      "description": "Id of the verify-result that justified this event, such as the fail that triggered a retry or the pass that opened a gate. The cited document must resolve in the run evidence directory."
     },
     "detail": {
       "type": "string",
       "maxLength": 1000,
-      "description": "Free-form context, bounded."
+      "description": "Bounded free-form context, at most 1000 characters. When it names files, use repository-relative paths."
     },
     "merge": {
       "type": "object",
@@ -184,16 +197,16 @@
       "required": [
         "target"
       ],
-      "description": "Structured merge outcome, for join events and for exit events that conclude a merge. Added in 0.4.0: merge destinations were previously smuggled through detail as free text.",
+      "description": "Structured merge outcome for join events and for exit events that conclude a merge.",
       "properties": {
         "target": {
           "type": "string",
-          "description": "Branch or ref merged into, e.g. 'graph/<run-id>/integration'."
+          "description": "Branch or ref merged into, for example 'graph/<run-id>/integration'."
         },
         "result_ref": {
           "type": "string",
           "pattern": "^[0-9a-f]{7,40}$",
-          "description": "Resolved SHA of the merge result (the new tip)."
+          "description": "Resolved SHA of the merge result, the new tip."
         }
       }
     },
@@ -205,11 +218,12 @@
         "verify_failure",
         "gate_finding",
         "progress_missing",
+        "progress_invalid",
         "merge_conflict",
         "infra",
         "other"
       ],
-      "description": "Optional on fail/escalate/rollback events. Distinguishes, machine-readably, a gate doing its job (gate_finding: the adversarial verifier found a bug \u2014 desired behavior, run fails) from infrastructure failure (runner crash/timeout \u2014 retried, then escalated). Added in 0.4.0: this distinction previously lived only in free-form reason text."
+      "description": "Optional on fail, escalate, and rollback events. Values are canonical lowercase snake_case; map any internal spelling to one of these values before writing the record. The enum distinguishes a gate doing its job (gate_finding: the adversarial verifier found a bug) from infrastructure failure (runner_failure or runner_timeout: retried, then escalated). progress_missing means no progress record was produced; progress_invalid means a record was produced but is malformed or lacks required evidence. Added progress_invalid in 0.5.0."
     }
   },
   "allOf": [
