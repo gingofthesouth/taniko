@@ -161,7 +161,7 @@ def os_constraint_matches(constraint: str, resolved: str) -> bool:
 
 
 def os_constraint_satisfiable(constraint: str) -> bool:
-    """Return whether a declared constraint is well formed and non-empty."""
+    """Return whether a declared constraint is well formed and has a solution."""
     if constraint == "latest":
         return True
     if not OS_CONSTRAINT_RE.fullmatch(constraint):
@@ -171,29 +171,29 @@ def os_constraint_satisfiable(constraint: str) -> bool:
     comparators = COMPARATOR_RE.findall(constraint)
     if not comparators:
         return False
-    lower = None  # (version tuple, inclusive)
-    upper = None
-    for operator, version in comparators:
-        value = _version_tuple(version)
-        if operator in (">", ">="):
-            candidate = (value, operator == ">=")
-            if lower is None or _compare(candidate[0], lower[0]) > 0 or (
-                _compare(candidate[0], lower[0]) == 0 and not candidate[1]):
-                lower = candidate
-        elif operator in ("<", "<="):
-            candidate = (value, operator == "<=")
-            if upper is None or _compare(candidate[0], upper[0]) < 0 or (
-                _compare(candidate[0], upper[0]) == 0 and not candidate[1]):
-                upper = candidate
-        else:  # '='
-            lower = upper = (value, True)
-    if lower is not None and upper is not None:
-        comparison = _compare(lower[0], upper[0])
-        if comparison > 0:
-            return False
-        if comparison == 0 and not (lower[1] and upper[1]):
-            return False
-    return True
+    # Search candidate integer versions around every bound. Version strings
+    # allow one to three numeric components, so adjacent values such as
+    # 27.0.0 -> 27.0.1 matter; a simple real-interval test is not enough.
+    candidates: set[tuple[int, int, int]] = {(0, 0, 0)}
+    for _, version in comparators:
+        parts = _version_tuple(version)
+        base = (parts + (0, 0, 0))[:3]
+        candidates.add(base)
+        a, b, c = base
+        candidates.add((a, b, c + 1))
+        candidates.add((a, b + 1, 0))
+        candidates.add((a + 1, 0, 0))
+        if c > 0:
+            candidates.add((a, b, c - 1))
+        if b > 0:
+            candidates.add((a, b - 1, 0))
+        if a > 0:
+            candidates.add((a - 1, 0, 0))
+    for candidate in candidates:
+        value = ".".join(str(x) for x in candidate)
+        if os_constraint_matches(constraint, value):
+            return True
+    return False
 
 
 def parse_stage_id(stage_id: str) -> dict | None:

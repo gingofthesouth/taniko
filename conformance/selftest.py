@@ -147,6 +147,13 @@ def main() -> int:
             failures.append("loglint did not reject a parent-relative scope path (G10)")
         else:
             print("loglint relative path: exit 1 (G10 caught)")
+        path_log_b = tmp / "relative-path-backslash.jsonl"
+        path_log_b.write_text((fixture / "routing.jsonl").read_text().replace(
+            'support\\/graph\\/demo-scratch-a.md', '..\\\\escape.md'))
+        proc = subprocess.run([sys.executable, str(lint), str(path_log_b), "--evidence-dir", str(fixture)],
+                              capture_output=True, text=True)
+        if proc.returncode == 0 or "G10" not in proc.stdout:
+            failures.append("loglint did not reject a backslash parent-relative scope path (G10)")
 
         # 4. Schema negative cases and matrix/doc sabotage checks.
         def valid(schema_name: str, instance: dict) -> bool:
@@ -205,41 +212,86 @@ def main() -> int:
         if conformance_checks.check_matrix_consistent(bad_target).status != "FAIL":
             failures.append("matrix-consistent accepted destinations without lanes")
 
+        # B3: satisfiability must reject contradictory/equal-pin constraints.
+        for bad_os in (">27.0 =27.0", "=27.0 =28.0", ">27.0 <27.0.1", ">=28.0 <27.0"):
+            if canonical.os_constraint_satisfiable(bad_os):
+                failures.append(f"os_constraint_satisfiable accepted unsatisfiable {bad_os!r}")
+        for good_os in ("latest", "27.1", ">=27.0 <28.0", ">27.0 =27.1"):
+            if not canonical.os_constraint_satisfiable(good_os):
+                failures.append(f"os_constraint_satisfiable rejected satisfiable {good_os!r}")
+
         # Cross-document matrix/doc checks via the same helper the suite uses.
-        base = conformance_checks.verify_doc_problems(decl, vr, "full")
+        base = conformance_checks.verify_doc_problems(decl, vr, "full", doctor_report=dr)
         if base:
             failures.append(f"verify-result example failed cross-document checks: {base}")
+        tier_cost = {x["id"]: x["cost_class"] for x in decl["verify"]["tiers"]}
+
+        def valid_pass_doc() -> dict:
+            doc = json.loads(json.dumps(vr))
+            doc["verdict"] = "pass"
+            doc.pop("failed_stage", None); doc.pop("feedback", None)
+            doc["stages"] = []
+            for tier in ("lint", "build", "targeted", "unit", "ui"):
+                stage = {"id": f"{tier}:ios/iphone", "cost_class": tier_cost[tier],
+                         "verdict": "pass", "duration_ms": 1, "lane": "ios", "destination": "iphone"}
+                if tier in ("targeted", "unit", "ui"):
+                    stage["counts"] = {"tests_run": 1, "passed": 1, "failed": 0, "skipped": 0}
+                doc["stages"].append(stage)
+            return doc
+
+        pass_doc = valid_pass_doc()
+        if conformance_checks.verify_doc_problems(decl, pass_doc, "full", doctor_report=dr):
+            failures.append("valid synthetic pass doc failed cross-document checks")
+        # B1: skipped stage on a non-skippable tier
+        bad = valid_pass_doc(); bad["stages"][0]["verdict"] = "skipped"
+        if not any("skipped" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
+            failures.append("cross-document check accepted skipped non-skippable tier")
+        # B4: pass stages out of declared order
+        bad = valid_pass_doc(); bad["stages"] = list(reversed(bad["stages"]))
+        if not any("in order" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
+            failures.append("cross-document check accepted out-of-order pass stages")
+        # B4: fail doc omitting earlier stages (not a fail-fast prefix)
+        bad = json.loads(json.dumps(vr)); bad["stages"] = [bad["stages"][-1]]
+        if not any("prefix" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
+            failures.append("cross-document check accepted fail doc that is not a fail-fast prefix")
+        # B2: verify machine attestation digest must match doctor report
+        bad = valid_pass_doc(); bad["cache"]["machine_attestation_digest"] = "0" * 64
+        if not any("doctor-report machine_attestation" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
+            failures.append("cross-document check accepted fake verify machine_attestation_digest")
+        # N4: pass test stage with zero executed tests is not a pass
+        bad = valid_pass_doc()
+        bad["stages"][-1]["counts"] = {"tests_run": 0, "passed": 0, "failed": 0, "skipped": 0}
+        if not any("tests_run=0" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
+            failures.append("cross-document check accepted a passing test stage with tests_run=0")
         # filtered-as-full: strip selection/resolved/cache from a pass doc with one stage
-        pass_doc = json.loads(json.dumps(vr))
-        pass_doc["verdict"] = "pass"
-        pass_doc["stages"] = [{"id": "lint:ios/iphone", "cost_class": "static", "verdict": "pass", "duration_ms": 1, "lane": "ios", "destination": "iphone"}]
-        pass_doc.pop("failed_stage", None); pass_doc.pop("feedback", None)
+        pass_doc = valid_pass_doc()
+        pass_doc["stages"] = [pass_doc["stages"][0]]
         pass_doc.pop("selection", None); pass_doc.pop("resolved_destinations", None)
         pass_doc["cache"] = {"replayed": False}
         if not any("declared stages" in p for p in conformance_checks.verify_doc_problems(decl, pass_doc, "full")):
             failures.append("cross-document check accepted filtered pass as full matrix")
         # mismatched lane fields
         bad = json.loads(json.dumps(vr)); bad["stages"][0]["lane"] = "macos"
-        if not conformance_checks.verify_doc_problems(decl, bad, "full"):
+        if not conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr):
             failures.append("cross-document check accepted mismatched lane field")
         # fake selection digest
         bad = json.loads(json.dumps(vr)); bad["cache"]["selection_digest"] = "0" * 64
-        if not conformance_checks.verify_doc_problems(decl, bad, "full"):
+        if not conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr):
             failures.append("cross-document check accepted fake selection_digest")
         # point-release change without cache invalidation
         bad = json.loads(json.dumps(vr)); target = bad["resolved_destinations"][0]
         target["os"] = "27.2"; target["identity_digest"] = canonical.destination_identity_digest(target)
-        if not any("destination_digest" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full")):
+        if not any("destination_digest" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
             failures.append("cross-document check accepted stale destination_digest after point release")
         # non-deterministic replay
         non_det_decl = json.loads(json.dumps(decl)); non_det_decl["verify"]["non_deterministic_stages"] = ["unit"]
         bad = json.loads(json.dumps(vr)); bad["cache"]["replayed"] = True
-        if not any("non-deterministic" in p for p in conformance_checks.verify_doc_problems(non_det_decl, bad, "full")):
+        if not any("non-deterministic" in p for p in conformance_checks.verify_doc_problems(non_det_decl, bad, "full", doctor_report=dr)):
             failures.append("cross-document check accepted replay of a non-deterministic stage")
         # flaky rescue replay
         bad = json.loads(json.dumps(vr)); bad["cache"]["replayed"] = True
         bad["stages"][-1]["flaky_passed"] = ["ExampleTests/testFlaky"]
-        if not any("flaky" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full")):
+        if not any("flaky" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
             failures.append("cross-document check accepted replay of a flaky-rescued verdict")
         print("schema and matrix/doc sabotage checks: passed")
     if failures:

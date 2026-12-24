@@ -173,7 +173,11 @@ def doctor(as_json: bool) -> int:
 def verify(profile: str, no_cache: bool, as_json: bool) -> int:
     VERDICTS.mkdir(parents=True, exist_ok=True)
     th = tree_hash()
-    key = VERDICTS / f"{th}-{profile}.json"
+    decl_path = ROOT / ".claude" / "harness.json"
+    decl_sha = hashlib.sha256(decl_path.read_bytes()).hexdigest()
+    checks = collect_checks()
+    attestation = machine_attestation_digest(decl_sha, checks)
+    key = VERDICTS / f"{th}-{profile}-{attestation[:16]}.json"
 
     if not no_cache and key.exists():
         doc = json.loads(key.read_text())
@@ -198,9 +202,6 @@ def verify(profile: str, no_cache: bool, as_json: bool) -> int:
             failed_stage, feedback = tier["id"], outcome.get("feedback")
             break                                   # fail fast
 
-    decl_path = ROOT / ".claude" / "harness.json"
-    decl_sha = hashlib.sha256(decl_path.read_bytes()).hexdigest()
-    checks = collect_checks()
     doc = {"schema_version": "0.5.0", "id": f"vr_{uuid.uuid4().hex[:8]}",
            "target": "working tree", "verdict": verdict, "profile": profile,
            "profile_tiers": PROFILES[profile], "mode": "real",
@@ -209,7 +210,7 @@ def verify(profile: str, no_cache: bool, as_json: bool) -> int:
            "started_at": now(), "duration_ms": int((time.monotonic() - start) * 1000),
            "exit_code": 0 if verdict == "pass" else (1 if verdict == "fail" else 2),
            "cache": {"replayed": False, "tree_hash": th,
-                     "machine_attestation_digest": machine_attestation_digest(decl_sha, checks)}}
+                     "machine_attestation_digest": attestation}}
     if verdict == "fail":
         doc["failed_stage"] = failed_stage
         doc["feedback"] = feedback or {"summary": "stage failed without feedback"}

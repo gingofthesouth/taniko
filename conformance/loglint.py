@@ -152,10 +152,17 @@ def lint_report(records: list[dict], evidence_dir: Path | None, schema_dir: Path
                     v.append("G8: jsonschema is not installed — cannot validate cited evidence; install it (or run through uv)")
             # Recomputed digest checks (canonical rules in schemas/SCHEMAS.md).
             try:
-                for dest in doc.get("resolved_destinations", []) or []:
+                resolved = doc.get("resolved_destinations", []) or []
+                if len({d.get("id") for d in resolved}) != len(resolved):
+                    v.append(f"G8: {doc_path.name} resolved_destinations has duplicate ids")
+                for dest in resolved:
                     if canonical.destination_identity_digest(dest) != dest.get("identity_digest"):
                         v.append(f"G8: {doc_path.name} destination '{dest.get('id')}' identity_digest does not match canonical identity")
-                if doc.get("resolved_destinations"):
+                for stage in doc.get("stages", []):
+                    parsed = canonical.parse_stage_id(stage.get("id", ""))
+                    if parsed and (stage.get("lane") != parsed["lane"] or stage.get("destination") != parsed["destination"]):
+                        v.append(f"G8: {doc_path.name} stage '{stage.get('id')}' lane/destination fields do not match its id")
+                if resolved:
                     expected = canonical.destination_digest(doc["resolved_destinations"])
                     if doc.get("cache", {}).get("destination_digest") != expected:
                         v.append(f"G8: {doc_path.name} cache.destination_digest does not match resolved_destinations")
@@ -197,8 +204,10 @@ def lint_report(records: list[dict], evidence_dir: Path | None, schema_dir: Path
         scope = r.get("scope") or {}
         for field in ("reads", "writes"):
             for path in scope.get(field, []) or []:
-                if (path.startswith("/") or (len(path) > 1 and path[1] == ":" and path[0].isalpha())
-                        or ".." in path.split("/")):
+                normalized = path.replace("\\", "/")
+                if (normalized.startswith("/") or normalized.startswith("//")
+                        or (len(normalized) > 1 and normalized[1] == ":" and normalized[0].isalpha())
+                        or ".." in normalized.split("/")):
                     v.append(f"G10: {field} path '{path}' at seq {r['seq']} is not repository-relative")
 
     return v, warnings, stats

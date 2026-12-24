@@ -194,13 +194,15 @@ def _selection_problems(declaration: dict, doc: dict) -> list[str]:
     return problems
 
 
-def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | None = None) -> list[str]:
+def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | None = None,
+                        doctor_report: dict | None = None) -> list[str]:
     """Cross-document and cross-field checks for a verify-result."""
     problems: list[str] = []
     verify = declaration.get("verify", {})
     lanes = verify.get("lanes") or []
     destinations_declared = {d["id"]: d for d in verify.get("destinations", [])}
     tier_ids = [t["id"] for t in verify.get("tiers", [])]
+    tier_skippable = {t["id"]: bool(t.get("skippable", False)) for t in verify.get("tiers", [])}
     profile = doc.get("profile", "")
     legacy = canonical.is_legacy_schema_version(doc.get("schema_version"))
     if expected_profile and profile != expected_profile:
@@ -242,6 +244,17 @@ def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | No
                 problems.append(f"legacy stage '{sid}' carries matrix lane/destination fields")
             if lanes:
                 problems.append(f"stage '{sid}' is not a valid matrix stage id for this declaration")
+        stage_tier = parsed["tier"] if parsed else sid
+        if stage.get("verdict") == "skipped" and not tier_skippable.get(stage_tier, False):
+            problems.append(f"stage '{sid}' is skipped but tier '{stage_tier}' is not declared skippable")
+        counts = stage.get("counts")
+        if counts is not None:
+            total = counts.get("tests_run")
+            parts = sum(counts.get(k, 0) for k in ("passed", "failed", "skipped"))
+            if total is not None and parts != total:
+                problems.append(f"stage '{sid}' counts are incoherent: passed+failed+skipped={parts} != tests_run={total}")
+            if stage.get("verdict") == "pass" and total == 0:
+                problems.append(f"stage '{sid}' passed with tests_run=0 — an unexecuted test stage is not a pass")
     if len(stage_ids) != len(set(stage_ids)):
         problems.append("duplicate stage ids in stages")
     unknown = [sid for sid in stage_ids if sid not in expected_ids]
@@ -252,22 +265,26 @@ def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | No
     if verdict == "pass":
         if any(stage.get("verdict") in ("fail", "error") for stage in doc.get("stages", [])):
             problems.append("overall verdict is pass but a stage failed or errored")
-        if set(stage_ids) != set(expected_ids):
+        if stage_ids != expected_ids:
             missing = [sid for sid in expected_ids if sid not in stage_ids]
             extra = [sid for sid in stage_ids if sid not in expected_ids]
-            problems.append(f"pass result does not cover the declared stages (missing {missing}, extra {extra})")
+            problems.append(f"pass result must list the declared stages in order (missing {missing}, extra {extra}, actual {stage_ids}, expected {expected_ids})")
     elif verdict == "fail":
         failed = doc.get("failed_stage")
         if not failed or failed not in stage_ids:
             problems.append(f"failed_stage {failed!r} does not match a stage id")
         elif doc.get("stages") and doc["stages"][-1].get("id") != failed:
             problems.append("fail-fast: stages array does not end at failed_stage")
+        if stage_ids != expected_ids[:len(stage_ids)]:
+            problems.append(f"fail result stages must be a prefix of declared stage order (actual {stage_ids}, expected prefix of {expected_ids})")
         if failed and failed in stage_ids:
             st = next(s for s in doc["stages"] if s.get("id") == failed)
             if st.get("verdict") != "fail":
                 problems.append(f"failed_stage '{failed}' has verdict {st.get('verdict')!r}, expected 'fail'")
     elif verdict == "error":
         failed = doc.get("failed_stage")
+        if stage_ids != expected_ids[:len(stage_ids)]:
+            problems.append(f"error result stages must be a prefix of declared stage order (actual {stage_ids}, expected prefix of {expected_ids})")
         if failed is not None and failed in stage_ids:
             st = next(s for s in doc["stages"] if s.get("id") == failed)
             if st.get("verdict") != "error":
@@ -323,6 +340,24 @@ def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | No
         for stage in doc.get("stages", []):
             if canonical.stage_matches_non_deterministic(non_det, stage.get("id", "")):
                 problems.append(f"stage '{stage.get('id')}' is declared non-deterministic and must not be replayed")
+
+    # Tie verify identity to the doctor report from the same session when available.
+    if doctor_report is not None:
+        doctor_digest = (doctor_report.get("machine_attestation") or {}).get("digest")
+        verify_digest = cache.get("machine_attestation_digest")
+        if verify_digest is not None:
+            if doctor_digest is None:
+                problems.append("verify result carries machine_attestation_digest but doctor report has no machine_attestation")
+            elif verify_digest != doctor_digest:
+                problems.append("cache.machine_attestation_digest does not match doctor-report machine_attestation.digest")
+        doctor_dests = {d.get("id"): d for d in doctor_report.get("resolved_destinations", []) or []}
+        if resolved and doctor_dests:
+            for destination in resolved:
+                doctor_dest = doctor_dests.get(destination.get("id"))
+                if doctor_dest is None:
+                    problems.append(f"resolved destination '{destination.get('id')}' is absent from doctor report")
+                elif destination.get("identity_digest") != doctor_dest.get("identity_digest"):
+                    problems.append(f"resolved destination '{destination.get('id')}' identity differs from doctor report")
     return problems
 
 
@@ -600,6 +635,7 @@ def check_doctor_report_valid(t: Target) -> Result:
     if doc is None:
         r.status, r.detail = "FAIL", "doctor json_flag produced no parseable JSON"
         return r
+    t.runs["doctor_report"] = doc
     errors = _validate(doc, "doctor-report")
     if errors:
         r.status, r.detail = "FAIL", "; ".join(errors)
@@ -683,7 +719,7 @@ def check_verify_runs(t: Target) -> Result:
         if errors:
             r.status, r.detail = "FAIL", "verify-result schema violations: " + "; ".join(errors)
             return r
-        problems = verify_doc_problems(t.declaration or {}, doc, expected_profile="full")
+        problems = verify_doc_problems(t.declaration or {}, doc, expected_profile="full", doctor_report=t.runs.get("doctor_report"))
         if problems:
             r.status, r.detail = "FAIL", "; ".join(problems)
             return r
@@ -728,7 +764,7 @@ def check_verify_replay(t: Target) -> Result:
         r.status = "WARN"
         r.detail = f"run 2 completed in {s2:.1f}s vs fresh {s1:.1f}s but result does not set cache.replayed — provenance unattested"
         return r
-    problems = verify_doc_problems(t.declaration or {}, d2, expected_profile=d2.get("profile"))
+    problems = verify_doc_problems(t.declaration or {}, d2, expected_profile=d2.get("profile"), doctor_report=t.runs.get("doctor_report"))
     if d1 and d2:
         for key in ("verdict", "profile", "profile_tiers", "selection", "resolved_destinations"):
             if d1.get(key) != d2.get(key):
@@ -770,7 +806,7 @@ def check_profile_separation(t: Target) -> Result:
     if doc.get("profile") == "full":
         r.status, r.detail = "FAIL", f"'{name}' run reported profile 'full' — a subset verdict is masquerading as full (cache keys must include profile)"
         return r
-    problems = verify_doc_problems(t.declaration or {}, doc, expected_profile=name)
+    problems = verify_doc_problems(t.declaration or {}, doc, expected_profile=name, doctor_report=t.runs.get("doctor_report"))
     if problems:
         r.status, r.detail = "FAIL", "; ".join(problems)
         return r

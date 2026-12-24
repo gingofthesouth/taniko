@@ -20,6 +20,11 @@ unchanged anonymized production evidence, and
 [STRAIN-REPORT.md](STRAIN-REPORT.md), [RESOLUTIONS-0.4.0.md](RESOLUTIONS-0.4.0.md),
 and [HISTORY.md](HISTORY.md) are not edited by this revision.
 
+Governance note: protected-path edits in this revision (`schemas/*.schema.json`,
+`conformance/**`, and `.claude/harness.json`) were made with explicit operator
+approval recorded in the PR and session plan; the strain evidence for the
+change set is issues #2–#15 and the history candidates disposed below.
+
 ## Issue dispositions (#2–#15)
 
 | Issue | Disposition | Outcome |
@@ -89,8 +94,10 @@ adapters pin the schema set exactly.
   selection), `destination_digest` (over canonical resolved destinations), and
   `machine_attestation_digest` (copied from doctor), alongside the working-tree
   hash and profile. Exact canonical serialization and digest inputs are defined
-  in `schemas/SCHEMAS.md`; conformance and loglint recompute them. Matrix
-  results and replays require machine attestation identity. A restricted run
+  in `schemas/SCHEMAS.md`; conformance recomputes all of them and ties verify
+  machine identity to the doctor report, while loglint recomputes identity,
+  selection, and destination digests on cited evidence. Matrix results and
+  replays require machine attestation identity. A restricted run
   cannot replay as a full-matrix pass, and a resolved point-release change
   invalidates stale verdicts.
 - `profile_tiers` is required for v0.5+ documents, uses base tier ids in
