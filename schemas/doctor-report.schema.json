@@ -1,26 +1,51 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:taniko:schema:doctor-report:0.4.0",
+  "$id": "urn:taniko:schema:doctor-report:0.5.0",
   "title": "Doctor Report",
-  "description": "Output of the environment check at session start. Doctor has two duties (0.2.0 names both): DRIFT detection — declared toolchain vs actual machine — and HEALTH checking — is the environment usable right now (simulators available, paths writable, disk sufficient, aux tools responding). Exit codes: 0 = ok or warn, 2 = drift/fail, 1 = error (doctor itself broke). Drift and failed health checks are halting conditions: the correct downstream action is a harness-update or environment-repair task, never 'proceed and hope'. Warnings are advisories and do not halt.",
+  "description": "The output of the environment check at session start. Doctor has two duties: drift detection (declared toolchain versus the actual machine) and health checking (is the environment usable now: resources discoverable, paths writable, disk sufficient, auxiliary tools responding). Exit codes: 0 for ok or warn, 2 for drift or failed health, 1 for a doctor error. Drift and failed health checks halt the session; the next step is a harness-update or environment-repair task, never 'proceed and hope'. Doctor is platform-aware: checks that belong to a destination platform run only when the declaration configures that destination or platform. A legacy declaration without destinations keeps the legacy checks. Reports may be attached to CI logs and issues, so they contain no personal machine-fact values.",
   "type": "object",
-  "required": ["schema_version", "generated_at", "status", "checks"],
+  "required": [
+    "schema_version",
+    "generated_at",
+    "status",
+    "checks"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
-    "generated_at": { "type": "string", "format": "date-time" },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When doctor produced this report."
+    },
     "status": {
-      "enum": ["ok", "warn", "drift", "error"],
-      "description": "ok: all checks passed. warn: no failures, but advisories present (exit 0). drift: at least one fail — version mismatch, missing tool, unusable resource. error: doctor could not complete."
+      "enum": [
+        "ok",
+        "warn",
+        "drift",
+        "error"
+      ],
+      "description": "ok: every check passed. warn: no failures, but advisories are present (exit 0). drift: at least one check failed, such as a version mismatch or unusable resource. error: doctor could not complete."
     },
     "declaration": {
       "type": "object",
-      "required": ["path", "sha256"],
+      "required": [
+        "path",
+        "sha256"
+      ],
       "additionalProperties": false,
-      "description": "The harness declaration this report verified against. Optional only for harnesses that predate a committed declaration — a report without it can attest health but cannot attest drift, and conformance requires it.",
+      "description": "The harness declaration this report verified against. It is optional only for harnesses that predate a committed declaration; without it, a report can attest health but not drift, and conformance requires it.",
       "properties": {
-        "path": { "type": "string" },
-        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
       }
     },
     "checks": {
@@ -28,35 +53,182 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["id", "kind", "status"],
+        "required": [
+          "id",
+          "kind",
+          "status"
+        ],
         "additionalProperties": false,
         "properties": {
-          "id": { "type": "string", "description": "e.g. 'xcode', 'swiftlint', 'simulator', 'derived-data', 'disk'." },
-          "kind": {
-            "enum": ["tool", "resource", "path", "capacity", "file", "other"],
-            "description": "tool: version/presence of a declared toolchain entry. resource: discovery of a usable runtime resource (a simulator, a device). path: existence/writability. capacity: a thresholded quantity (disk, memory). file: presence of an expected artifact (e.g. generated secrets)."
+          "id": {
+            "type": "string",
+            "description": "Stable check id, for example 'python3', 'jsonschema', 'disk', or 'destination:<id>' for a per-destination check."
           },
-          "status": { "enum": ["pass", "warn", "fail", "error"] },
-          "requirement": { "type": "string", "description": "What was required, in the check's own terms: a version or range for tool checks, a threshold like '>=20GB' for capacity, 'writable' for path." },
-          "found": { "type": "string", "description": "What was actually found: a parsed version, a discovered simulator name+runtime, an available capacity. Never include machine-fact VALUES that are personal paths — reports may land in CI logs and issues." },
-          "detail": { "type": "string", "maxLength": 500 },
-          "remediation": { "type": "string", "maxLength": 300 }
+          "kind": {
+            "enum": [
+              "tool",
+              "resource",
+              "path",
+              "capacity",
+              "file",
+              "other"
+            ],
+            "description": "tool: version or presence of a declared toolchain entry. resource: discovery of a usable runtime resource such as a simulator or device. path: existence or writability. capacity: a thresholded quantity such as disk or memory. file: presence of an expected artifact. other: anything else."
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "error"
+            ],
+            "description": "pass, warn, fail, or error. warn does not halt; fail or error does."
+          },
+          "requirement": {
+            "type": "string",
+            "description": "What was required, in the check's own terms: a version range for tool checks, a threshold for capacity, 'writable' for a path."
+          },
+          "found": {
+            "type": "string",
+            "description": "What was actually found: a parsed version, a discovered simulator name and runtime, or available capacity. Never include personal machine-fact values."
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Short explanation of the result, at most 500 characters."
+          },
+          "remediation": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "What the operator should do when the check fails or warns, at most 300 characters."
+          },
+          "platform": {
+            "$ref": "#/$defs/slug",
+            "description": "Platform this check applies to when the check is conditional on a destination platform."
+          },
+          "destination": {
+            "$ref": "#/$defs/slug",
+            "description": "Declared destination id this check applies to, when it is per-destination."
+          }
         }
-      }
+      },
+      "description": "Every check doctor ran, including platform-conditional health checks. Run a check only when it applies to the declared matrix; for example, simulator checks belong only to declarations with simulator destinations. Use one check per declared destination with id 'destination:<id>' and attach its destination id and platform. Checks carry requirements and findings, never sensitive machine-fact values."
     },
     "machine_facts": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["key", "status"],
+        "required": [
+          "key",
+          "status"
+        ],
         "additionalProperties": false,
         "properties": {
-          "key": { "type": "string" },
-          "status": { "enum": ["present", "missing"] },
-          "source": { "type": "string" }
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "present",
+              "missing"
+            ]
+          },
+          "source": {
+            "type": "string"
+          }
         }
+      },
+      "description": "Keys doctor resolved or could not resolve. Report only key, status, and source; never report the values themselves."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Short human-readable summary of the environment state, at most 1000 characters."
+    },
+    "resolved_destinations": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Resolved destination identities for every configured destination when the declaration has destinations. Each entry records the actual runtime selected from the declared constraint. These identities are part of the machine attestation digest.",
+      "items": {
+        "$ref": "#/$defs/resolved_destination"
       }
     },
-    "summary": { "type": "string", "maxLength": 1000 }
-  }
+    "machine_attestation": {
+      "type": "object",
+      "required": [
+        "digest"
+      ],
+      "additionalProperties": false,
+      "description": "Identity material doctor attests for this session. The digest is a sha256 over the canonical declaration hash, toolchain check results, machine-fact presence statuses, and resolved destination identities sorted by id. Verify-result records may copy this digest into their cache key; a resolved runtime point-release change therefore invalidates cached verdicts.",
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "sha256 over the canonical set of identity inputs described on this object."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Lowercase identifier used for platforms and destinations."
+    },
+    "resolved_destination": {
+      "type": "object",
+      "required": [
+        "id",
+        "platform",
+        "os",
+        "identity_digest"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug",
+          "description": "Declared destination id."
+        },
+        "platform": {
+          "$ref": "#/$defs/slug",
+          "description": "Platform token reported by the adapter."
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Resolved runtime version, not the declared constraint."
+        },
+        "device": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Resolved device name or type when used."
+        },
+        "arch": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Resolved architecture when used."
+        },
+        "identity_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "sha256 over the canonical resolved identity, including id, platform, device when present, arch when present, and the resolved OS version."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "resolved_destinations"
+        ]
+      },
+      "then": {
+        "required": [
+          "machine_attestation"
+        ]
+      }
+    }
+  ]
 }

@@ -39,8 +39,11 @@ Proof that content actually flowed through a run. Because an unchanged tree can 
 ### Conformance suite
 The test suite in `conformance/` that judges a harness against CONTRACTS.md — the way your unit tests judge your app, this suite judges your harness. Runs in three tiers: static, behavioural, destructive. See [conformance/README.md](../conformance/README.md).
 
+### Destination
+A place where verification runs, such as an iPhone simulator, a macOS host, a Linux container, or a browser. A destination declares a stable id, a platform, optional device and architecture, and an OS constraint. The adapter resolves that constraint to the newest installed runtime that matches and records the resolved identity in doctor and evidence. When a point release changes the resolved runtime, cached verdicts for that destination must not replay. See CONTRACTS.md §2, *Verification matrix and selection*.
+
 ### Doctor
-A command that answers two questions at session start: does the machine match the declared toolchain (**drift detection**), and is the environment usable right now (**health checking**)? Either problem halts the session; the fix is repairing the environment or updating the declaration, never pressing on regardless. See CONTRACTS.md §1.
+A command that answers two questions at session start: does the machine match the declared toolchain (**drift detection**), and is the environment usable right now (**health checking**)? Either problem halts the session; the fix is repairing the environment or updating the declaration, never pressing on regardless. Doctor is platform-aware: checks for a platform run only when the declaration configures a destination on that platform. See CONTRACTS.md §1.
 
 ### Canonical instructions file
 The single committed file (`AGENTS.md`, `CLAUDE.md`, or equivalent) that states a project's execution rules for every agent session. One file, versioned with the code, so rules apply identically every session instead of living scattered in prompts. See CONTRACTS.md §1, *Instruction specification*.
@@ -49,7 +52,7 @@ The single committed file (`AGENTS.md`, `CLAUDE.md`, or equivalent) that states 
 What happens when a node exhausts its budget or a gate trips: work stops and a structured report routes to a human gate or failure handler with all evidence attached. An escalation is a deliberate outcome, never a crash.
 
 ### Evidence
-A deterministic record produced by running something: a verify-result, a doctor-report, a routing log. "The agent is confident" is not evidence. Every claim in a Tāniko system traces back to evidence within one or two hops.
+A deterministic record produced by running something: a verify-result, a doctor-report, a routing log. "The agent is confident" is not evidence. Every claim in a Tāniko system traces back to evidence within one or two hops. Evidence is durable: cited documents, logs, transcripts, and result bundles are copied into a run-owned directory before worktree or runner cleanup, so clean operations never leave dangling paths.
 
 ### Evidence surface / evidence provisioning
 A verification gate can only test against test files and assertable structure that already exist. Creating that surface is planned, declared producer work — not something a gate improvises mid-run. Tests also count as evidence only once executed. See CONTRACTS.md §3, *Evidence provisioning*.
@@ -58,13 +61,22 @@ A verification gate can only test against test files and assertable structure th
 Splitting one piece of work into parallel branches (**fan-out**) and combining their results (**join**: all-of, any-of, or quorum). Splits must be by disjoint write scopes — see *write scope*.
 
 ### Harness declaration
-The committed file (`.claude/harness.json` by convention) stating what a project requires: toolchain versions, sandbox boundaries, verify tiers and budgets, and how to invoke doctor and verify. It is the one document the whole system is anchored to; everything else is runtime output derived from it. Schema: `schemas/harness-declaration.schema.json`.
+The committed file (`.claude/harness.json` by convention) stating what a project requires: toolchain versions, sandbox boundaries, verify tiers and budgets, how to invoke doctor and verify, and any verification matrix of lanes and destinations. It is the one document the whole system is anchored to; everything else is runtime output derived from it. Schema: `schemas/harness-declaration.schema.json`.
 
 ### Hook
 A defined interception point where the harness runs deterministic code before or after every tool use — hash checks before reads, audit logs after writes, output truncation. Hooks are where "the agent keeps doing X wrong" becomes "the environment makes X impossible". See CONTRACTS.md §1, *Hook interface*.
 
+### Lane
+One verification target or configuration inside a matrix, such as an iOS scheme, a macOS unit scheme, or a separate macOS UI scheme. A lane names the tiers it runs and the destinations it runs on. A full verification runs every declared lane on every one of its destinations. A declaration with no lanes expands to one implicit legacy lane whose stage ids stay bare tier ids.
+
 ### Learned facts
 Small, hard-won repository facts worth keeping across sessions ("this test is flaky", "this module is surprisingly coupled"). They live in gitignored session state until they stabilise, then graduate into committed instructions or skills.
+
+### Managed block
+A section of an adopting repository's `AGENTS.md` that Tāniko's installer owns, bounded by begin and end markers. The installer appends the block when absent, replaces only the marked section when present, preserves consumer-specific rules outside the markers, and fails closed on orphan or reversed markers. See [adoption/agents-block.md](../adoption/agents-block.md).
+
+### Matrix (verification matrix)
+The optional cross-product of declared lanes, destinations, and tiers in a harness declaration. A full verification runs every lane on each of its destinations in tier order. Matrix stage ids use `<tier>:<lane>/<destination>`. A filtered run records its **selection** and never presents itself as a full-matrix pass.
 
 ### Loop
 See *verification loop*.
@@ -78,8 +90,11 @@ One unit of graph work: an isolated worker (usually an agent session) with decla
 ### Producer
 A node whose job is to do the work — write the code, add the test. Contrasts with the *adversarial verifier* that checks it.
 
+### Pin and local preview
+A **pin** fixes the exact harness or suite version a consumer uses, usually by tag plus content hash. A **local preview** exercises the same pin before any public release exists: the operator builds the artifact, places it in the content-addressed cache, and records its sha256 without requiring an unpublished download URL. Development binaries that report an unstamped version (such as `0.0.0-dev`) must be handled without producing a false version mismatch; the operator sets `version=` only for stamped releases. See [adoption/README.md](../adoption/README.md).
+
 ### Profile
-A named subset of verification tiers with its own cache key — typically `quick` (static checks) versus `full` (everything). A quick pass can never masquerade as a full pass; the profile name travels with every result.
+A named subset of verification tiers with its own cache key — typically `quick` (static checks) versus `full` (everything). A profile selects tiers only; lane and destination selection is a separate runtime filter. A quick or filtered pass can never masquerade as a full or full-matrix pass; the profile name and any selection travel with every result.
 
 ### Progress record
 Per-node session state listing what has been done, what remains, and decisions made. Gitignored, never committed, scoped to one node so parallel branches never share mutable state. Schema: `schemas/progress.schema.json`.
@@ -99,6 +114,9 @@ The append-only JSONL record of every routing decision a graph run made: enters,
 ### Sandbox boundary
 The declared split between writable, read-only, and forbidden paths, enforced outside the model by the harness. Critically, it must protect the verifiers and their configuration from the agent being verified — an agent that can edit its own exam eventually will.
 
+### Selection
+The runtime filter that chooses a subset of declared lanes and destinations for one verification run. Selection is orthogonal to a profile, which chooses tiers. Selection is recorded in evidence and included in the verdict-cache key, so a filtered run cannot replay as a full-matrix pass.
+
 ### Session state
 Runtime files a harness keeps between turns — progress records, tool caches, checkpoint logs. Always gitignored; committing it causes merge conflicts and cross-branch leakage. Lives in the directory named by the declaration's `state.dir`.
 
@@ -109,7 +127,10 @@ A task-shaped instruction file an agent reads on demand, kept alongside the cano
 A mismatch discovered by pressing real code against the generic schemas ("straining" them). Recording and resolving strain findings is how every schema version was produced; nothing was ever designed purely from theory. The records live in [docs/STRAIN-REPORT.md](STRAIN-REPORT.md) and [docs/RESOLUTIONS-0.4.0.md](RESOLUTIONS-0.4.0.md).
 
 ### Tier
-One ordered step of verification, cheapest first — typically static checks, then unit tests, then integration/UI tests. The loop runs tiers in order and stops at the first failure: no point spending a nine-minute UI run on code that doesn't compile. Tier names and commands are per-project; the ordering is contractual.
+One ordered step of verification, cheapest first — typically static checks, then unit tests, then integration/UI tests. The loop runs tiers in order and stops at the first failure: no point spending a nine-minute UI run on code that doesn't compile. UI tests are a first-class tier with the `ui` cost class, not an exclusion. Tier names and commands are per-project; the ordering is contractual.
+
+### Non-deterministic stage
+A stage the declaration marks as not producing a stable verdict, such as a known flaky UI suite. A verdict containing one is never cached or replayed. The declaration may name either a full matrix stage id (matching only that stage) or a bare tier id (matching every matrix stage for that tier); exact stage-id matching takes precedence.
 
 ### Tool cache
 A cache of tool outputs keyed by tool, arguments, and a content hash of inputs. A hit is served without re-running the tool or asking the model. Invalidated by content hash, never by time. Schema: `schemas/tool-cache.schema.json`.

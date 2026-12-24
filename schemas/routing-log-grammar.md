@@ -26,11 +26,15 @@ This grammar is the sequence-level contract. `conformance/loglint.py` is its exe
 
 **G9 — Conditional payloads.** `route` carries `decision`, `retry` carries `attempt`, `spawn` carries `parent_node_id` (re-checked so the lint stands alone).
 
-## Advisory rules (not yet linted)
+## Reporting and advisory rules
+
+The lint reports what it actually checked: records inspected, unique evidence references resolved, total citations, and gate citations. It never prints a bare "evidence resolves". If the log contains gate activity and no gate record cites `verify_ref`, the lint emits a `LOGLINT WARN` for a possible vacuous gate pass. The warning does not change the exit code; a violation does.
 
 - Terminal failure output should print its provenance: run id, routing-log path, and report paths. This became a requirement after its absence caused a real evidence mix-up in live review.
-- `failure_kind` should be set on fail/escalate events.
+- `failure_kind` should be set on fail, escalate, and rollback events, using the canonical snake_case enum from the schema.
 - `merge` should be structured rather than smuggled through `detail`.
+- Paths named in `detail`, `scope`, and evidence references should be repository-relative or run-evidence-relative, never machine-specific absolute paths.
+- Cited evidence must remain readable after worktree or runner cleanup. Copy it into the run evidence directory before clean.
 
 ## The reference fixture
 

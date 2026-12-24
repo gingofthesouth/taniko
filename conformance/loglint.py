@@ -31,10 +31,20 @@ def ts(record: dict) -> datetime:
     return datetime.fromisoformat(record["at"].replace("Z", "+00:00"))
 
 
-def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> list[str]:
+def lint_report(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> tuple[list[str], list[str], dict[str, int]]:
+    """Return (violations, warnings, stats). Lint() is the list-only wrapper."""
     v: list[str] = []
+    warnings: list[str] = []
+    stats = {
+        "records": len(records),
+        "verify_ref_citations": 0,
+        "verify_refs_checked": 0,
+        "verify_refs_resolved": 0,
+        "gate_records": 0,
+        "gate_records_citing_evidence": 0,
+    }
     if not records:
-        return ["G1: empty log"]
+        return ["G1: empty log"], warnings, stats
 
     # G1 — seq dense and monotonic from 0 (single-writer total order)
     seqs = [r.get("seq") for r in records]
@@ -99,6 +109,16 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
             if overlap:
                 v.append(f"G7: spawned siblings '{spawn_writes[i][0]}' and '{spawn_writes[j][0]}' share write scope {sorted(overlap)}")
 
+    # Count gate activity and evidence citations in the whole log.
+    stats["gate_records"] = sum(1 for r in records if r["node"].get("role") == "gate" or r["node"].get("type") == "gate")
+    for r in records:
+        if r.get("verify_ref"):
+            stats["verify_ref_citations"] += 1
+            if r["node"].get("role") == "gate" or r["node"].get("type") == "gate":
+                stats["gate_records_citing_evidence"] += 1
+    if stats["gate_records"] and stats["gate_records_citing_evidence"] == 0:
+        warnings.append("gate activity cites zero verify evidence (verify_ref) — a gate with no cited evidence may be passing vacuously")
+
     # G8 — cited evidence resolves and is temporally plausible
     if evidence_dir is not None:
         run_start, run_end = times[0] - CLOCK_SKEW, times[-1] + CLOCK_SKEW
@@ -109,6 +129,7 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
             if not ref or ref in seen:
                 continue
             seen.add(ref)
+            stats["verify_refs_checked"] += 1
             doc_path = vr_dir / f"{ref}.json"
             if not doc_path.exists():
                 v.append(f"G8: verify_ref '{ref[:24]}…' (seq {r['seq']}) does not resolve to {doc_path.name} — a dangling reference in the evidence chain")
@@ -131,6 +152,8 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
                 v.append(f"G8: {doc_path.name} started_at {doc['started_at']} falls outside the run window "
                          f"[{records[0]['at']} … {records[-1]['at']}] ±{int(CLOCK_SKEW.total_seconds())}s — "
                          f"fabricated or reused evidence")
+            else:
+                stats["verify_refs_resolved"] += 1
 
     # G9 — schema-conditional payloads (cheap re-check so the lint stands alone)
     for r in records:
@@ -141,8 +164,13 @@ def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None
         if r["event"] == "spawn" and "parent_node_id" not in r:
             v.append(f"G9: spawn at seq {r['seq']} lacks parent_node_id")
 
-    return v
+    return v, warnings, stats
 
+
+def lint(records: list[dict], evidence_dir: Path | None, schema_dir: Path | None) -> list[str]:
+    """Compatibility wrapper returning only violations."""
+    violations, _, _ = lint_report(records, evidence_dir, schema_dir)
+    return violations
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -155,13 +183,21 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"error reading log: {e}", file=sys.stderr)
         return 2
-    violations = lint(records, args.evidence_dir, args.schema_dir)
+    violations, warnings, stats = lint_report(records, args.evidence_dir, args.schema_dir)
     if violations:
         print(f"LOGLINT FAIL (grammar {GRAMMAR_VERSION}): {len(violations)} violation(s)")
         for x in violations:
             print(" -", x)
         return 1
-    print(f"LOGLINT PASS (grammar {GRAMMAR_VERSION}): {len(records)} records, brackets balanced, evidence resolves")
+    if args.evidence_dir is None:
+        evidence_line = f"evidence refs: not checked ({stats['verify_ref_citations']} citation(s); pass --evidence-dir to resolve them)"
+    else:
+        evidence_line = (f"evidence refs: {stats['verify_refs_resolved']} of {stats['verify_refs_checked']} unique resolved "
+                         f"({stats['verify_ref_citations']} citation(s); {stats['gate_records_citing_evidence']} gate citation(s))")
+    for w in warnings:
+        print(f"LOGLINT WARN: {w}")
+    suffix = " with warnings" if warnings else ""
+    print(f"LOGLINT PASS (grammar {GRAMMAR_VERSION}{suffix}): {len(records)} records, brackets balanced; {evidence_line}")
     return 0
 
 

@@ -23,7 +23,7 @@ Four mechanisms, one for each failure:
 
 1. **Verification that must prove itself** (the Loop contract). Verification runs as a command that returns success or failure: costs are ordered from cheapest to most expensive so failures stop fast, feedback stays limited so you can re-use it, attempts are capped and escalate if needed. Work only moves forward on real proof, never confidence.
 2. **A hard boundary nobody can cross** (the Harness contract). Your tools are declared and a `doctor` command stops if they change. The sandbox is declared and enforced outside the model itself, protecting the verifier and tests from the agent they control.
-3. **Every result says what it is** (the schemas). Every result document says where it came from: whether it's real, a test run, or a shortcut result. It says which verification tiers actually ran. The routing log has a grammar that rejects anything that doesn't make sense: impossible sequences, unclosed blocks, bad timestamps.
+3. **Every result says what it is** (the schemas). Every result document says where it came from: whether it's real, a test run, or a shortcut result. It says which verification tiers actually ran, and for multi-destination matrices which lanes, destinations, and resolved runtimes were used — a filtered run never masquerades as a full-matrix pass. Cited evidence and runner transcripts are durable beyond worktree and runner cleanup. The routing log has a grammar that rejects anything that doesn't make sense: impossible sequences, unclosed blocks, bad timestamps.
 4. **Parallel work that you can replay** (the Graph contract). Each process runs in its own workspace with separate write areas that can't conflict. Every cycle has a retry limit and a path for escalation. Verification gates every merge. Every routing decision is logged so you can replay the whole thing if something goes wrong.
 
 Together these close the loop: a routing log where every entry points to a verification result where the counts show which tests ran, you can trace "done" through the evidence back to the actual exit code.
@@ -37,7 +37,7 @@ Together these close the loop: a routing log where every entry points to a verif
 
 ## Get started with your agent
 
-The [adoption kit](adoption/) is built for your coding agent to run while you watch: four phased implementation guides (harness and loop, graph basics, graph verification, first real run), five review guides with a multi-tool installer, and a system that keeps the test suite out of the agent's reach. Start at [adoption/README.md](adoption/README.md).
+The [adoption kit](adoption/) is built for your coding agent to run while you watch: four phased implementation guides (harness and loop, graph basics, graph verification, first real run), five review guides with a multi-tool installer, a managed `AGENTS.md` block contract, platform guidance, and a system that keeps the test suite out of the agent's reach. Start at [adoption/README.md](adoption/README.md).
 
 ## What's in this repo
 
@@ -61,8 +61,8 @@ Expected results, in order: every schema reports `OK`; the self-test reports `SE
 
 ## Origins
 
-Every schema version came from a real system's results, not theory: an iOS app's agent and graph layer tested each draft, and only what actually proved necessary stayed in. The decision log and what we learned is in [docs/HISTORY.md](docs/HISTORY.md); the full mapping work is in [docs/STRAIN-REPORT.md](docs/STRAIN-REPORT.md); the disposition of every finding from the graph build is in [docs/RESOLUTIONS-0.4.0.md](docs/RESOLUTIONS-0.4.0.md).
+Every schema version came from a real system's results, not theory: an iOS app's agent and graph layer tested each draft, and only what actually proved necessary stayed in. The decision log and what we learned is in [docs/HISTORY.md](docs/HISTORY.md); the full mapping work is in [docs/STRAIN-REPORT.md](docs/STRAIN-REPORT.md); the disposition of every finding from the graph build is in [docs/RESOLUTIONS-0.4.0.md](docs/RESOLUTIONS-0.4.0.md); the disposition of every issue and candidate that formed v0.5 is in [docs/RESOLUTIONS-0.5.0.md](docs/RESOLUTIONS-0.5.0.md).
 
 ## Version
 
-Current: v0.4.0. The next version is held back on purpose until real-world runs give us more evidence. The v0.5 plan is in [docs/HISTORY.md](docs/HISTORY.md) §7.
+Current: v0.5.0. This version adds multi-lane, multi-destination verification with resolved destination identity and selection-aware caching, evidence durability beyond runner cleanup, and the remaining v0.5 contract and adoption guidance. Every issue and history candidate is disposed in [docs/RESOLUTIONS-0.5.0.md](docs/RESOLUTIONS-0.5.0.md); historical records remain immutable. The next revision waits for new real-world adoption evidence.

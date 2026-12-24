@@ -37,6 +37,27 @@ never placed inside the agent's sandbox: an agent must not be able to edit
 the suite that judges it. Upgrading Tāniko is a deliberate act — change
 `TANIKO_VERSION`, re-run conformance, commit the pair together.
 
+The conformance suite includes a routing-log grammar fixture check (with
+denominator reporting and a zero-citation warning) and schema negative cases for
+malformed declarations, selections, destinations, and routing records.
+
+## Local preview and pin semantics
+
+A pin fixes the exact version a consumer uses, usually by tag plus content
+hash. Before a public release exists, an operator can exercise the same pin as
+a **local preview**:
+
+- The operator builds the artifact and places it in the content-addressed
+  cache.
+- The pin records the artifact's `sha256` and may carry a placeholder release
+  URL; no unpublished release URL is required.
+- Doctor reports that provenance as pinned, so the evidence shows the local
+  artifact and its hash.
+- Development binaries that report an unstamped version (for example
+  `0.0.0-dev`) must not trigger a false version-mismatch. Compare the content
+  hash for a local preview; set `version=` only for stamped releases whose
+  reported version is meaningful.
+
 ## The sequence
 
 Four prompts in [prompts/](prompts/), issued in order. Every phase of every
@@ -85,10 +106,22 @@ adoption/install-skills.sh --tool claude --user    # your ~/.claude/skills
 | cursor | `.cursor/rules/<name>.mdc` |
 
 The installer is idempotent — re-run it to refresh; the `AGENTS.md` index is
-rewritten between its markers and everything else is left untouched. After
+rewritten between its markers and everything else is left untouched, and
+malformed skill-index markers fail closed before `AGENTS.md` is modified. After
 installing, run the **taniko-protect-gates** checklist to finish deny-rule
 setup — installation puts the skills in place, but tamper isolation is only
 real once your agent CLI's permission layer enforces it.
+
+## Guidance and configuration
+
+- [agents-block.md](agents-block.md) — the canonical managed `AGENTS.md` block,
+  its markers and idempotent merge contract, and fail-closed handling of
+  malformed markers. Project-specific target and test rules stay outside the
+  block.
+- [platform-guidance.md](platform-guidance.md) — doctor and adapter guidance
+  for macOS UI automation prerequisites, optional test-only dependency checks,
+  Xcode lifecycle and derived-data ownership as adapter detail, and optional
+  adapter configuration sections.
 
 ## Cost expectations
 

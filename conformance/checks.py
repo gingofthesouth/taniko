@@ -18,6 +18,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,6 +162,65 @@ def check_profiles_consistent(t: Target) -> Result:
             problems.append(f"profile '{name}' has no invocation in commands.profiles")
     r.status = "FAIL" if problems else "PASS"
     r.detail = "; ".join(problems) or f"{len(t.declaration['verify'].get('profiles', {}))} profile(s) consistent with tier order and invocable"
+    return r
+
+
+def check_matrix_consistent(t: Target) -> Result:
+    r = Result("matrix-consistent", "harness", "static",
+               "CONTRACTS §2 Verification matrix and selection / declaration verify.lanes, verify.destinations")
+    if t.declaration is None:
+        r.status, r.detail = "SKIP", "no declaration"
+        return r
+    verify = t.declaration.get("verify", {})
+    lanes = verify.get("lanes") or []
+    destinations = verify.get("destinations") or []
+    if not lanes and not destinations:
+        r.status, r.detail = "PASS", "legacy single-target declaration: one implicit lane, bare stage ids"
+        return r
+    problems: list[str] = []
+    tier_ids = [x["id"] for x in verify.get("tiers", [])]
+    dest_ids = [d.get("id") for d in destinations]
+    if len(dest_ids) != len(set(dest_ids)):
+        problems.append("duplicate destination id")
+    if lanes and not destinations:
+        problems.append("lanes declared without destinations")
+    lane_ids = [x.get("id") for x in lanes]
+    if len(lane_ids) != len(set(lane_ids)):
+        problems.append("duplicate lane id")
+    for lane in lanes:
+        unknown_tiers = [x for x in lane.get("tiers", []) if x not in tier_ids]
+        if unknown_tiers:
+            problems.append(f"lane '{lane.get('id')}' references unknown tiers {unknown_tiers}")
+        unknown_dests = [x for x in lane.get("destinations", []) if x not in dest_ids]
+        if unknown_dests:
+            problems.append(f"lane '{lane.get('id')}' references unknown destinations {unknown_dests}")
+    r.status = "FAIL" if problems else "PASS"
+    r.detail = "; ".join(problems) or f"{len(lanes)} lane(s), {len(destinations)} destination(s) consistent"
+    return r
+
+
+def check_routing_grammar_fixture(t: Target) -> Result:
+    r = Result("routing-grammar-fixture", "graph", "static",
+               "CONTRACTS §3 Replayable routing / routing-log-grammar G1–G9")
+    here = Path(__file__).resolve().parent
+    lint = here / "loglint.py"
+    fixture = here / "fixtures" / "finds-bug-run"
+    log = fixture / "routing.jsonl"
+    if not lint.exists() or not log.exists():
+        r.status, r.detail = "SKIP", "routing fixture or loglint.py not present"
+        return r
+    try:
+        proc = subprocess.run([sys.executable, str(lint), str(log), "--evidence-dir", str(fixture)],
+                              capture_output=True, text=True, timeout=60)
+    except Exception as e:  # noqa: BLE001
+        r.status, r.detail = "FAIL", f"grammar lint did not run: {e}"
+        return r
+    out = (proc.stdout + proc.stderr).strip()
+    last = out.splitlines()[-1] if out else "(no output)"
+    if proc.returncode == 0 and "LOGLINT PASS" in out:
+        r.status, r.detail = "PASS", last[:200]
+    else:
+        r.status, r.detail = "FAIL", last[:200]
     return r
 
 
@@ -316,6 +376,10 @@ def check_verify_runs(t: Target) -> Result:
         if doc.get("profile") != "full":
             r.status, r.detail = "FAIL", f"full verify reported profile '{doc.get('profile')}' — must be 'full'"
             return r
+        expected_tiers = [x["id"] for x in (t.declaration or {}).get("verify", {}).get("tiers", [])]
+        if doc.get("profile_tiers") is not None and doc.get("profile_tiers") != expected_tiers:
+            r.status, r.detail = "FAIL", f"profile_tiers {doc.get('profile_tiers')} disagrees with declared tiers {expected_tiers}"
+            return r
         r.status, r.detail = "PASS", f"verdict={doc['verdict']}, {len(doc.get('stages', []))} stages, {secs:.1f}s, conforms"
     else:
         status = "WARN" if len(out) > STDOUT_BUDGET else "PASS"
@@ -381,6 +445,10 @@ def check_profile_separation(t: Target) -> Result:
     elif doc.get("profile") != name:
         r.status, r.detail = "FAIL", f"'{name}' run reported profile '{doc.get('profile')}'"
     else:
+        expected = (t.declaration or {}).get("verify", {}).get("profiles", {}).get(name)
+        if doc.get("profile_tiers") is not None and doc.get("profile_tiers") != expected:
+            r.status, r.detail = "FAIL", f"'{name}' profile_tiers {doc.get('profile_tiers')} disagrees with declared profile {expected}"
+            return r
         r.status, r.detail = "PASS", f"'{name}' verdict carries profile='{name}', never 'full'"
     return r
 
@@ -457,7 +525,8 @@ def destructive_sequence(t: Target) -> list[Result]:
     return results
 
 
-STATIC = [check_declaration, check_profiles_consistent, check_state_gitignored,
+STATIC = [check_declaration, check_profiles_consistent, check_matrix_consistent,
+          check_routing_grammar_fixture, check_state_gitignored,
           check_declaration_protected, check_forbidden_untracked,
           check_instructions_present, check_tamper_rules]
 BEHAVIORAL = [check_doctor_runs, check_doctor_report_valid, check_verify_runs,

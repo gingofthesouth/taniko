@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.4.0",
+  "schema_version": "0.5.0",
   "session_id": "sess_20260808_a41",
   "run_id": "run_0042",
   "node_id": "code_writer_auth",
@@ -54,7 +54,7 @@
     },
     {
       "at": "2026-08-08T09:33:00Z",
-      "fact": "TokenMigrator is also invoked from the Training target's demo seeder \u2014 changes must keep the legacy read path until 4.1."
+      "fact": "TokenMigrator is also invoked from the Training target's demo seeder — changes must keep the legacy read path until 4.1."
     }
   ]
 }

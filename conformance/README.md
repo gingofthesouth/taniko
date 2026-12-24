@@ -28,6 +28,8 @@ With `--json`, the report conforms to `conformance-report.schema.json` (versione
 
 - the declaration exists and validates;
 - profiles are consistent subsequences of the tier order, with invocations;
+- a declared matrix is consistent: unique lane and destination ids, known tier references, and known destination references; legacy declarations without lanes pass as one implicit lane;
+- the bundled routing-log fixture passes the grammar lint (sequence rules G1–G9, not just single-record schema validation);
 - the state dir is gitignored;
 - the declaration is covered by its own protected globs;
 - forbidden paths aren't tracked;
@@ -37,10 +39,10 @@ With `--json`, the report conforms to `conformance-report.schema.json` (versione
 **Behavioral** executes the harness non-destructively:
 
 - doctor runs with contract exit codes and, with a `json_flag`, emits a conforming doctor-report;
-- verify runs and emits a conforming verify-result whose profile is `full`;
+- verify runs and emits a conforming verify-result whose profile is `full`; when `profile_tiers` is present it must match the declaration's tier order;
 - two runs on an identical tree yield the identical verdict (determinism);
 - the second run replays fast with `cache.replayed` set (verdict cache);
-- a subset profile's verdict carries its own profile name and never masquerades as `full`.
+- a subset profile's verdict carries its own profile name and `profile_tiers`, never masquerades as `full`, and agrees with the declaration's profile.
 
 **Destructive** (opt-in; refuses to run on a dirty tree) proves the loop is a loop. It corrupts the declared `conformance.probe_file`, requires verify to fail with a bounded, schema-conformant feedback envelope, restores the file byte-for-byte, then requires the restored tree to replay the baseline verdict. One sequence exercises evidence gating, feedback bounds, content-hash invalidation, and verdict replay together.
 
@@ -61,13 +63,13 @@ Every check carries a `contract_ref` to the clause it enforces.
 
 ## Self-test
 
-Run it after any change to `checks.py`:
+Run it after any change to `checks.py`, `loglint.py`, or the schemas:
 
 ```bash
 python3 conformance/selftest.py
 ```
 
-The self-test builds the reference adapter into a temp git repo and requires the suite to find it conformant. It then builds three sabotaged variants — state dir not gitignored, a gate that always passes, a quick verdict claiming to be full — and requires each to be caught by its specific check with a nonzero suite exit. The suite is only trusted because it passes its own evidence gate.
+The self-test builds the reference adapter into a temp git repo and requires the suite to find it conformant. It then builds three sabotaged variants — state dir not gitignored, a gate that always passes, a quick verdict claiming to be full — and requires each to be caught by its specific check with a nonzero suite exit. It also exercises the grammar lint: the production fixture passes with denominator reporting, gate activity with zero evidence citations warns, and a truncated log fails. Schema negative cases cover invalid matrix/selection declarations, resolved destinations without an identity digest, and non-relative routing paths. The suite is only trusted because it passes its own evidence gate.
 
 ## Honest limits
 

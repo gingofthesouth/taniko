@@ -48,7 +48,7 @@ def main() -> int:
 
     if args.as_json:
         report = {
-            "schema_version": "0.1.0",
+            "schema_version": "0.2.0",
             "target": str(args.repo.resolve()),
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "tiers_run": sorted(tiers),

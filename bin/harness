@@ -124,7 +124,7 @@ def doctor(as_json: bool) -> int:
 
     failed = any(c["status"] == "fail" for c in checks)
     status = "drift" if failed else ("warn" if any(c["status"] == "warn" for c in checks) else "ok")
-    report = {"schema_version": "0.4.0", "generated_at": now(), "status": status,
+    report = {"schema_version": "0.5.0", "generated_at": now(), "status": status,
               "declaration": {"path": ".claude/harness.json", "sha256": decl_sha},
               "checks": checks,
               "summary": "environment healthy, no drift" if not failed
@@ -185,7 +185,7 @@ def verify(as_json: bool) -> int:
             break  # fail fast
     _save_attempts(th, 0 if verdict == "pass" else number)
 
-    doc = {"schema_version": "0.4.0", "id": f"vr_{uuid.uuid4().hex[:8]}",
+    doc = {"schema_version": "0.5.0", "id": f"vr_{uuid.uuid4().hex[:8]}",
            "target": "repository gates (working tree)", "verdict": verdict,
            "profile": "full", "profile_tiers": [t["id"] for t in TIERS],
            "stages": stages, "mode": "real",

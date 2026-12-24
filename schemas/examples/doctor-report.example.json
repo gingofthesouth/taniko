@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.4.0",
+  "schema_version": "0.5.0",
   "generated_at": "2026-08-08T09:00:00Z",
   "status": "drift",
   "declaration": {
@@ -42,7 +42,7 @@
       "kind": "file",
       "status": "warn",
       "requirement": "GeneratedSecrets.swift present",
-      "detail": "missing \u2014 build precondition generates it --if-missing"
+      "detail": "missing — build precondition generates it --if-missing"
     },
     {
       "id": "xcresulttool",
@@ -56,6 +56,15 @@
       "status": "pass",
       "requirement": ">=20GB",
       "found": "142 GB free"
+    },
+    {
+      "id": "destination:iphone",
+      "kind": "resource",
+      "status": "pass",
+      "platform": "ios",
+      "destination": "iphone",
+      "requirement": ">=27.0 <28.0 on iPhone 17",
+      "found": "iOS 27.1 on iPhone 17"
     }
   ],
   "machine_facts": [
@@ -65,5 +74,18 @@
       "source": "~/.claude/machine.json"
     }
   ],
-  "summary": "Drift: Xcode 16.2 installed but declaration requires 16.4. Halting; route to a harness-update task (upgrade Xcode, or bump the declaration in the same commit as any code changes it requires). One advisory: generated secrets absent, will be provisioned by the verify precondition."
+  "summary": "Drift: Xcode 16.2 installed but declaration requires 16.4. Halting; route to a harness-update task (upgrade Xcode, or bump the declaration in the same commit as any code changes it requires). One advisory: generated secrets absent, will be provisioned by the verify precondition.",
+  "resolved_destinations": [
+    {
+      "id": "iphone",
+      "platform": "ios",
+      "device": "iPhone 17",
+      "arch": "arm64",
+      "os": "27.1",
+      "identity_digest": "a8f5f167f44f4964e6c998dee827110c1a1f0e6b2b4d6a6f7b8c9d0e1f2a3b4c"
+    }
+  ],
+  "machine_attestation": {
+    "digest": "b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef"
+  }
 }

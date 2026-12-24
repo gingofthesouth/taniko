@@ -6,13 +6,13 @@ The set is versioned together. The current version lives in each schema's `$id` 
 
 ## The six schemas and how they relate
 
-**harness-declaration** is the one committed document: the repository's statement of what must be true — toolchain, sandbox boundary, verify tiers, budgets. Everything else is runtime output derived from or governed by it.
+**harness-declaration** is the one committed document: the repository's statement of what must be true — toolchain, sandbox boundary, verify tiers, budgets, and an optional verification matrix of lanes and destinations. Everything else is runtime output derived from or governed by it.
 
-**doctor-report** is produced when the declaration is checked against the actual machine at session start. It carries the declaration's hash, so every report traces to the exact declaration it verified. A status of `drift` halts the session and routes to a harness-update task.
+**doctor-report** is produced when the declaration is checked against the actual machine at session start. It carries the declaration's hash, so every report traces to the exact declaration it verified. In a matrix declaration, doctor also resolves each destination, records its identity, and includes those identities in the machine attestation digest. A status of `drift` halts the session and routes to a harness-update task.
 
 **progress** and **tool-cache** are session state. Both live in the declaration's `state.dir`, are gitignored, and are never committed. Progress is scoped per graph node, so parallel branches never share mutable state; the cache is keyed by tool + arguments digest and invalidated only by content hash, never by time.
 
-**verify-result** is the evidence envelope — the single record type by which the system knows work is done. Two directions point at it: progress items cite it (`evidence_ref`) to justify `status: done`, and routing records cite it (`verify_ref`) to justify retries, gate openings, and escalations. Its verdict enum has exactly three members — `pass`, `fail`, `error` — and model confidence is deliberately not one of them.
+**verify-result** is the evidence envelope — the single record type by which the system knows work is done. Two directions point at it: progress items cite it (`evidence_ref`) to justify `status: done`, and routing records cite it (`verify_ref`) to justify retries, gate openings, and escalations. Its verdict enum has exactly three members — `pass`, `fail`, `error` — and model confidence is deliberately not one of them. Matrix results add structured stage lane and destination identity, selection identity, and resolved destination evidence to the cache key so restricted runs and point-release changes cannot reuse stale verdicts. Evidence cited by a result must survive worktree and runner cleanup.
 
 **routing-record** is one line of the append-only JSONL graph log. It exists for replay — same `inputs_digest` in, different route out means nondeterminism to investigate — and it is the raw input to the eval layer: latency, retry counts, fan-out width, and escalation frequency all derive from it. Sibling `spawn` records under one fan-out must declare disjoint `scope.writes`, so fan-out independence is checkable from this log alone.
 
@@ -53,6 +53,10 @@ Likewise, hook invocation protocol — how the engine calls pre/post tool script
 ## Changelog
 
 > agent-layers was renamed Tāniko at v0.4.0; urns rehomed (`urn:agent-layers:…` → `urn:taniko:…`). Entries below are records of what happened under the old name and are not rewritten.
+
+### 0.5.0 — cut from multi-target and multi-platform adoption evidence
+
+Every change traces to strain findings from extending a Swift Tāniko implementation to a multi-scheme, multi-platform consumer; see `docs/RESOLUTIONS-0.5.0.md` for every issue disposition and history-candidate judgement. harness-declaration: optional `verify.destinations` (stable id, platform, device, arch, OS constraint) and `verify.lanes` (tier subset plus destinations), plus `verify.non_deterministic_stages`; legacy declarations without lanes expand to one implicit lane and keep bare stage ids. verify-result: matrix stage-id grammar `<tier>:<lane>/<destination>`, optional structured `lane` and `destination`, top-level `selection` and `resolved_destinations`, and cache-key inputs (`selection_digest`, `destination_digest`, `machine_attestation_digest`); `profile_tiers` is explicitly base tier ids and is cross-checkable against the declaration. doctor-report: optional `resolved_destinations`, `machine_attestation.digest`, and platform/destination fields on checks. routing-record: `progress_invalid` failure kind, canonical snake_case spelling note, repository-relative path descriptions. Evidence layout now documents durable node evidence and runner transcripts. All schema descriptions received a readability pass with no other semantic change. Escalation-report and verifier-failure-report schemas remain deferred; see the resolutions record for reasons.
 
 ### 0.4.0 — cut from the first graph-layer implementation's evidence
 
