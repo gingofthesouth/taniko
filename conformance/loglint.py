@@ -206,6 +206,7 @@ def lint_report(records: list[dict], evidence_dir: Path | None, schema_dir: Path
             for path in scope.get(field, []) or []:
                 normalized = path.replace("\\", "/")
                 if (normalized.startswith("/") or normalized.startswith("//")
+                        or normalized.startswith("~")
                         or (len(normalized) > 1 and normalized[1] == ":" and normalized[0].isalpha())
                         or ".." in normalized.split("/")):
                     v.append(f"G10: {field} path '{path}' at seq {r['seq']} is not repository-relative")

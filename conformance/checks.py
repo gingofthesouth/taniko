@@ -351,7 +351,7 @@ def verify_doc_problems(declaration: dict, doc: dict, expected_profile: str | No
             elif verify_digest != doctor_digest:
                 problems.append("cache.machine_attestation_digest does not match doctor-report machine_attestation.digest")
         doctor_dests = {d.get("id"): d for d in doctor_report.get("resolved_destinations", []) or []}
-        if resolved and doctor_dests:
+        if resolved:
             for destination in resolved:
                 doctor_dest = doctor_dests.get(destination.get("id"))
                 if doctor_dest is None:
@@ -464,11 +464,13 @@ def check_matrix_consistent(t: Target) -> Result:
 
 
 def _safe_repo_path(root: Path, rel: str) -> Path | None:
-    if not rel or rel.startswith("/") or (len(rel) > 1 and rel[1] == ":" and rel[0].isalpha()):
+    normalized = rel.replace("\\", "/")
+    if (not normalized or normalized.startswith("/") or normalized.startswith("//")
+            or normalized.startswith("~")
+            or (len(normalized) > 1 and normalized[1] == ":" and normalized[0].isalpha())
+            or ".." in normalized.split("/")):
         return None
-    if ".." in rel.split("/"):
-        return None
-    return root / rel
+    return root / normalized
 
 
 def check_routing_grammar_target(t: Target) -> Result:

@@ -258,6 +258,11 @@ def main() -> int:
         bad = valid_pass_doc(); bad["cache"]["machine_attestation_digest"] = "0" * 64
         if not any("doctor-report machine_attestation" in p for p in conformance_checks.verify_doc_problems(decl, bad, "full", doctor_report=dr)):
             failures.append("cross-document check accepted fake verify machine_attestation_digest")
+        # B2-adjacent: doctor report resolving no destinations cannot be bypassed
+        bad_doctor = json.loads(json.dumps(dr)); bad_doctor.pop("resolved_destinations", None)
+        bad_doctor.pop("machine_attestation", None)
+        if not any("absent from doctor report" in p for p in conformance_checks.verify_doc_problems(decl, valid_pass_doc(), "full", doctor_report=bad_doctor)):
+            failures.append("cross-document check accepted verify destinations absent from doctor report")
         # N4: pass test stage with zero executed tests is not a pass
         bad = valid_pass_doc()
         bad["stages"][-1]["counts"] = {"tests_run": 0, "passed": 0, "failed": 0, "skipped": 0}
